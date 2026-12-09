@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 
 from apis.auth.utils import verify_password
+from apis.auth.utils.text_code_utils import hash_reset_code
 from db.models import User, UserRole
 
 
@@ -92,6 +93,8 @@ def test_register_user_returns_201(test_db, anon_client):
         "first_name": "John",
         "last_name": "Doe",
         "phone_number": "5425",
+        "privacy_notice_version": "2026-01-01",
+        "consent_to_processing": True,
     }
 
     response = anon_client.post("/register", json=data)
@@ -201,7 +204,8 @@ def test_set_new_password_returns_200(test_db, anon_client):
         last_name="",
         phone_number="12345678",
         role=UserRole.CUSTOMER,
-        reset_password_code="1234",
+        # Stored as a keyed digest now, so seed it the same way the service does.
+        reset_password_code=hash_reset_code("123456"),
         reset_password_code_expiry_date=datetime.now() + timedelta(minutes=15),
     )
     test_db.add(user)
@@ -209,7 +213,7 @@ def test_set_new_password_returns_200(test_db, anon_client):
 
     data = {
         "username": "customer",
-        "reset_password_code": "1234",
+        "reset_password_code": "123456",
         "new_password": "new_password",
     }
     response = anon_client.post("/reset-password/new-password", json=data)

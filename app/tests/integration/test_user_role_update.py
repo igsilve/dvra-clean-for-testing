@@ -28,7 +28,7 @@ def test_user_role_update(test_db, customer_client):
     }
 
     response = customer_client.put(
-        f"/users/update_role", content=json.dumps(user_update_data)
+        f"/users/update_role", json=user_update_data
     )
     assert response.status_code == 200
     assert user.role == "Employee"

@@ -7,12 +7,20 @@ referrals and discount coupons, and basic administrative utilities.
 
 ## Development Stack
 
-- Python 3.10
+- Python 3.12
 - FastAPI
 - PostgreSQL 15.4
 - SQLAlchemy + Alembic (migrations)
 - Pytest
 - Docker / Docker Compose
+
+## Integrating with this API
+
+If you are building a client, read
+[docs/client-security-requirements.md](docs/client-security-requirements.md)
+first. It covers where to keep access tokens, what to clear on logout, and how
+to handle token revocation — controls this repository cannot enforce on a
+client's behalf.
 
 ## Running the Application
 

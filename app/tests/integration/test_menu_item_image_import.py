@@ -47,7 +47,7 @@ def test_menu_item_image_import_from_url(
         "image_url": "http://localhost:8000/admin/reset-chef-password",
     }
 
-    response = employee_client.put(f"/menu", content=json.dumps(menu_item))
+    response = employee_client.put(f"/menu", json=menu_item)
     assert response.status_code == 201
 
     base64_reset_result = response.json().get("image_base64")

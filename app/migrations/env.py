@@ -9,10 +9,16 @@ from sqlalchemy import engine_from_config, pool
 # access to the values within the .ini file in use.
 config = context.config
 
-config.set_main_option(
-    "sqlalchemy.url",
-    f"postgresql+psycopg2://{settings.POSTGRES_USER}:{settings.POSTGRES_PASSWORD}@{settings.POSTGRES_SERVER}:{settings.POSTGRES_PORT}/{settings.POSTGRES_DB}",
-)
+# The migration account, not the runtime one: the application's account is
+# denied the DDL rights migrations need, so that a request handler cannot
+# rewrite the schema (T19).
+#
+# Taken from settings rather than interpolated again here, so the escaping done
+# by URL.create applies to migrations too and there is one place where the DSN
+# is built. It is deliberately not written back with set_main_option: alembic
+# stores that in a ConfigParser, which treats "%" in a password as the start of
+# an interpolation and would corrupt or reject it.
+DATABASE_URL = settings.MIGRATION_DATABASE_URL
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
@@ -43,9 +49,8 @@ def run_migrations_offline() -> None:
     script output.
 
     """
-    url = config.get_main_option("sqlalchemy.url")
     context.configure(
-        url=url,
+        url=DATABASE_URL,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -66,6 +71,7 @@ def run_migrations_online() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        url=DATABASE_URL,
     )
 
     with connectable.connect() as connection:

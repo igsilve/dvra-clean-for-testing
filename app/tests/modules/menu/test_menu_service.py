@@ -35,7 +35,7 @@ def test_create_menu_item_by_employee_or_chef_returns_201(
         "description": "",
         "image_url": "",
     }
-    response = employee_client.put("/menu", content=json.dumps(menu_item_data))
+    response = employee_client.put("/menu", json=menu_item_data)
     assert response.status_code == 201
 
     menu_item_data = {
@@ -45,7 +45,7 @@ def test_create_menu_item_by_employee_or_chef_returns_201(
         "description": "",
         "image_url": "",
     }
-    response = chef_client.put("/menu", content=json.dumps(menu_item_data))
+    response = chef_client.put("/menu", json=menu_item_data)
     assert response.status_code == 201
 
 

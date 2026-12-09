@@ -1,37 +1,138 @@
 services:
-  web:
+  # Migrations run as their own one-shot step. Folding them into the web
+  # command meant every replica raced to migrate on boot, and a failed
+  # migration still left the server starting.
+  migrate:
     build: .
-    command: bash -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8091 --workers 1 --reload"
+    command: ["alembic", "upgrade", "head"]
     volumes:
-      - ./app/:/app/
-    ports:
-      - 8091:8091
+      - ./app/:/app/:ro
     depends_on:
       db:
         condition: service_healthy
-    privileged: true
-    cap_add:
-      - SYS_ADMIN
+    restart: "no"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
-      - POSTGRES_USER=admin
-      - POSTGRES_PASSWORD=password
+      - ENV=${ENV:-production}
+      # Migrations are the only thing that may change the schema, so this is
+      # the only service given the account that can (T19).
+      - POSTGRES_MIGRATION_USER=${POSTGRES_MIGRATION_USER:?POSTGRES_MIGRATION_USER must be set}
+      - POSTGRES_MIGRATION_PASSWORD=${POSTGRES_MIGRATION_PASSWORD:?POSTGRES_MIGRATION_PASSWORD must be set}
+      # The runtime account's password is deliberately absent: migrations have
+      # no reason to hold it, and the separation only means something if each
+      # service carries one identity.
       - POSTGRES_SERVER=db
       - POSTGRES_PORT=5432
-      - POSTGRES_DB=restaurant
+      - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
+      - POSTGRES_SSLMODE=${POSTGRES_SSLMODE:-}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set}
+
+  web:
+    build: .
+    # Production server settings, all stated rather than inherited:
+    # bounded concurrency and request lifetime, a short keep-alive, a capped
+    # header buffer, and no version disclosure.
+    #
+    # --no-proxy-headers is deliberate. uvicorn trusts X-Forwarded-For by
+    # default, and nothing in this file terminates TLS or proxies traffic, so
+    # trusting that header would let any client choose the address the
+    # per-IP rate limits key on. When a real proxy is introduced, swap this
+    # for --proxy-headers --forwarded-allow-ips "<that proxy's CIDR>" and
+    # never a wildcard.
+    command: >
+      uvicorn main:app
+      --host 0.0.0.0 --port 8091
+      --workers 4
+      --limit-concurrency 256
+      --limit-max-requests 10000
+      --timeout-keep-alive 5
+      --timeout-graceful-shutdown 20
+      --h11-max-incomplete-event-size 16384
+      --no-proxy-headers
+      --no-server-header
+    # The code ships in the image; the mount is read-only so a write cannot
+    # become code execution.
+    volumes:
+      - ./app/:/app/:ro
+    # Published to the loopback interface only, never to every host interface.
+    # A reverse proxy on the host is what should face the network; replace
+    # this with `expose` once one is in front.
+    ports:
+      - 127.0.0.1:8091:8091
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # Isolation restored: no privileged mode, no added capabilities.
+    privileged: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    ulimits:
+      nproc: 256
+      nofile:
+        soft: 1024
+        hard: 2048
+    # Ceilings on what this container can consume, so a decompression bomb or
+    # a runaway handler is bounded by the kernel instead of taking the host
+    # down with it. The image decoder applies its own, tighter limits to the
+    # process that actually parses untrusted bytes; these bound everything
+    # else, including the parent that spawns it.
+    mem_limit: 768m
+    cpus: 2.0
+    pids_limit: 256
+    environment:
+      - ENV=${ENV:-production}
+      # The runtime account: row-level work on application tables only. No
+      # migration credentials are passed here, so this process has no path to
+      # a schema change even if it is compromised (T19).
+      - POSTGRES_USER=${POSTGRES_APP_USER:?POSTGRES_APP_USER must be set}
+      - POSTGRES_PASSWORD=${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set}
+      - POSTGRES_SERVER=db
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
+      - POSTGRES_SSLMODE=${POSTGRES_SSLMODE:-}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set}
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
+      - WS_ALLOWED_ORIGINS=${WS_ALLOWED_ORIGINS:-}
+      - ALLOWED_IMAGE_HOSTS=${ALLOWED_IMAGE_HOSTS:-}
   db:
     image: postgres:15.4-alpine
     volumes:
       - pg_volume:/var/lib/postgresql/data/
+      # Runs once on an empty data directory and creates the migration and
+      # runtime roles with least privilege. Read-only so the container cannot
+      # alter its own provisioning.
+      - ./db-init/:/docker-entrypoint-initdb.d/:ro
     environment:
-      - POSTGRES_USER=admin
-      - POSTGRES_PASSWORD=password
-      - POSTGRES_DB=restaurant
+      # POSTGRES_USER is the instance superuser. It exists to run the
+      # provisioning script and for an operator; no service connects with it.
+      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
+      - POSTGRES_MIGRATION_USER=${POSTGRES_MIGRATION_USER:?POSTGRES_MIGRATION_USER must be set}
+      - POSTGRES_MIGRATION_PASSWORD=${POSTGRES_MIGRATION_PASSWORD:?POSTGRES_MIGRATION_PASSWORD must be set}
+      - POSTGRES_APP_USER=${POSTGRES_APP_USER:?POSTGRES_APP_USER must be set}
+      - POSTGRES_APP_PASSWORD=${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set}
       - PGDATA=/var/lib/postgresql/data/pgdata
     healthcheck:
       test: ["CMD", "sh", "-c", "pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
       interval: 5s
       start_period: 5s
-    expose: 
+    # Reachable only on the internal compose network.
+    expose:
       - 5432
+    security_opt:
+      - no-new-privileges:true
 volumes:
   pg_volume:

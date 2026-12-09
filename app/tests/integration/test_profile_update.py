@@ -30,7 +30,7 @@ def test_profile_update_by_username(test_db, customer_client):
         "phone_number": "123",
     }
 
-    response = customer_client.put(f"/profile", content=json.dumps(user_update_data))
+    response = customer_client.put(f"/profile", json=user_update_data)
     assert response.status_code == 200
     assert user.first_name == "smile"
     assert user.last_name == "chef"

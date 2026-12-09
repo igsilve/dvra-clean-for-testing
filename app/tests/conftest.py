@@ -11,6 +11,13 @@ from sqlalchemy.pool import StaticPool
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # this is to include app dir in sys.path so that we can import from db,main.py
 
+# Declare the runtime environment before importing application config, which
+# refuses to start in production without externally supplied secrets.
+os.environ.setdefault("ENV", "testing")
+os.environ.setdefault("DB_BACKEND", "memory")
+# TestClient sends "Host: testserver", which TrustedHostMiddleware must accept.
+os.environ.setdefault("ALLOWED_HOSTS", "testserver,localhost,127.0.0.1")
+
 from init_app import init_app
 
 # disable tests caching

@@ -7,34 +7,56 @@ license = "MIT"
 readme = "README.md"
 
 [tool.poetry.dependencies]
-python = "^3.10"
-fastapi = "^0.103.0"
-uvicorn = {extras = ["standard"], version = "^0.23.2"}
-httpx = "^0.24.1"
-sqlalchemy = "^2.0.20"
-psycopg2 = "^2.9.7"
-python-jose = "^3.3.0"
-passlib = "^1.7.4"
-python-multipart = "^0.0.9"
-bcrypt = "^4.1.2"
-requests = "^2.31.0"
-alembic = "^1.13.1"
-pytest = "8.3.4"
-pytest-mock = "^3.14.0"
-requests-mock = "^1.11.0"
-colorama = "^0.4.6"
-pylint = "^3.2.5"
-pytest-json-report = "^1.5.0"
-pytest-asyncio = "^0.25.0"
-pillow = "^11.1.0"
-psutil = "^7.0.0"
-slowapi = "^0.1.9"
+# Exact pins, not caret ranges: a range lets two builds of the same commit
+# resolve different versions, so neither the build nor an audit of it is
+# reproducible. Bump deliberately and re-run `pip-audit`.
+#
+# 3.12 rather than 3.10: 3.10 reached end of life in October 2026, and the
+# patched releases of pillow, sqlalchemy and python-multipart need >= 3.11.
+python = "^3.12"
+# 0.103.2 hard-constrained starlette to the 0.27.x line, which held 7
+# advisories open; upgrading fastapi is what releases them.
+fastapi = "0.165.2"
+uvicorn = {extras = ["standard"], version = "0.56.0"}
+httpx = "0.29.0"
+sqlalchemy = "2.1.10"
+psycopg2 = "2.9.13"
+# Security-critical: verifies JWT signatures. Track its advisories directly.
+# 3.3.0 carries PYSEC-2024-233 (algorithm confusion), fixed in 3.4.0.
+# Still carries PYSEC-2026-4298 with no published fix -- consider replacing
+# python-jose (and its mandatory ecdsa dependency) with PyJWT + cryptography.
+python-jose = "3.5.0"
+# Security-critical: password hashing. Track its advisories directly.
+# 1.7.4 cannot be used with bcrypt >= 4.1 (it reads bcrypt.__about__).
+passlib = "1.9.6"
+bcrypt = "5.1.0"
+argon2-cffi = "25.1.0"
+# 0.0.9 carried several parser denial-of-service advisories.
+python-multipart = "0.0.34"
+requests = "2.34.2"
+# Imported directly by app/dependency_guard.py for version comparison.
+packaging = "26.4"
+alembic = "1.20.1"
+pytest = "9.2.0"
+pytest-mock = "3.17.0"
+requests-mock = "1.12.1"
+colorama = "0.4.6"
+pylint = "4.1.5"
+pytest-json-report = "1.5.0"
+pytest-asyncio = "1.5.0"
+# Parses untrusted remote images (see T7366/T7381), so advisories here are
+# directly reachable from request input. 11.1.0 and 12.3.0 carried 20+ and 40+
+# known issues respectively; the fixes land in 13.x.
+pillow = "13.0.0"
+psutil = "7.2.2"
+slowapi = "0.1.10"
 
 [tool.poetry.group.dev.dependencies]
-black = "^23.7.0"
-pre-commit = "^3.3.3"
-isort = "5.12.0"
-autoflake = "^2.3.1"
+black = "26.12.0"
+pre-commit = "4.7.0"
+isort = "9.0.2"
+autoflake = "2.4.0"
+pip-audit = "2.10.1"
 
 [tool.isort]
 profile = "black"

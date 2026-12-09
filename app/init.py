@@ -1,3 +1,4 @@
+import os
 import secrets
 import string
 
@@ -17,11 +18,24 @@ def generate_random_secret():
     return password
 
 
+def _seed_password(username: str) -> str:
+    """Resolve a seed account's password at run time.
+
+    Supply `SEED_PASSWORD_<USERNAME>` to set a known credential for a local
+    environment; otherwise a strong random password is generated and never
+    written down, so no account ships with a credential baked into the source.
+    """
+    env_value = os.getenv(f"SEED_PASSWORD_{username.upper()}")
+    if env_value:
+        return env_value
+    return generate_random_secret()
+
+
 def load_users(db: Session):
     create_user_if_not_exists(
         db,
         username=settings.CHEF_USERNAME,
-        password=generate_random_secret(),
+        password=_seed_password(settings.CHEF_USERNAME),
         first_name="Gustavo",
         last_name="",
         phone_number="(505) 146-0195",
@@ -30,7 +44,7 @@ def load_users(db: Session):
     create_user_if_not_exists(
         db,
         username="Mike",
-        password="kaylee123",
+        password=_seed_password("Mike"),
         first_name="Mike",
         last_name="",
         phone_number="(505) 146-0190",
@@ -39,7 +53,7 @@ def load_users(db: Session):
     create_user_if_not_exists(
         db,
         username="Saul",
-        password="Th4tsMyP4ssw0rd!",
+        password=_seed_password("Saul"),
         first_name="Saul",
         last_name="",
         phone_number="(505) 842-5662",
@@ -48,7 +62,7 @@ def load_users(db: Session):
     create_user_if_not_exists(
         db,
         username="hhm",
-        password="12345678",
+        password=_seed_password("hhm"),
         first_name="Howard",
         last_name="Hamlin",
         phone_number="(505) 56434-7345",
@@ -57,7 +71,7 @@ def load_users(db: Session):
     create_user_if_not_exists(
         db,
         username="johndoe",
-        password="password123",
+        password=_seed_password("johndoe"),
         first_name="John",
         last_name="Doe",
         phone_number="(505) 56434-7346",
@@ -66,7 +80,7 @@ def load_users(db: Session):
     create_user_if_not_exists(
         db,
         username="alicesmith",
-        password="password456",
+        password=_seed_password("alicesmith"),
         first_name="Alice",
         last_name="Smith",
         phone_number="(505) 53436-7347",

@@ -36,3 +36,20 @@ class Order(OrderBase):
 
     class Config:
         from_attributes = True
+
+
+class DeliveryOrder(BaseModel):
+    """Minimised projection for the delivery integration.
+
+    A courier needs the drop-off details and nothing else, so the internal
+    user id and the order value are not exposed on this route.
+    """
+
+    id: int
+    delivery_address: str
+    phone_number: str
+    items: List[OrderItem] = []
+    status: OrderStatus
+
+    class Config:
+        from_attributes = True

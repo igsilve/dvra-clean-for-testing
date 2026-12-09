@@ -40,9 +40,27 @@ class User(Base):
     first_name = Column(String)
     last_name = Column(String)
     phone_number = Column(String, unique=True, index=True)
+    # Holds an HMAC of the PIN, never the PIN itself, so a database dump does
+    # not hand over usable reset codes.
     reset_password_code = Column(String, nullable=True)
     reset_password_code_expiry_date = Column(DateTime, nullable=True)
+    # Guessing attempts against the current code, counted server-side so the
+    # limit cannot be sidestepped by changing source address.
+    reset_password_attempts = Column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # Bumped whenever the password changes. Access tokens carry the value they
+    # were issued under, so tokens from before a reset stop being accepted.
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
     referral_code = Column(String, unique=True, index=True, nullable=True)
+
+    # Evidence that collection of personal information was agreed to. Defaults
+    # to false so consent is never inferred from a missing value.
+    consent_to_processing = Column(Boolean, nullable=False, default=False)
+    consent_granted_at = Column(DateTime, nullable=True)
+    consent_withdrawn_at = Column(DateTime, nullable=True)
+    privacy_notice_version = Column(String, nullable=True)
+    processing_restricted = Column(Boolean, nullable=False, default=False)
 
     orders = relationship("Order", back_populates="user")
 
