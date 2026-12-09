@@ -99,7 +99,7 @@ Work one skill file at a time and update its `**Status:**` line as you go.
 | ID | Title | Skill File | Priority | Category | Status | Source |
 | --- | --- | --- | --- | --- | --- | --- |
 | T1468 | Encrypt sensitive data at rest in the browser | `skills/crypto/T1468-encrypt-sensitive-data-at-rest-in-the-browser/SKILL.md` | 9 | INFRA | Documented | TEMPLATE |
-| T21 | Ensure all data in transit is encrypted using a secure TLS channel | `skills/crypto/T21-python/SKILL.md` | 8 | CODE_FIX | Pending | LIBRARY:TA8620 |
+| T21 | Ensure all data in transit is encrypted using a secure TLS channel | `skills/crypto/T21-python/SKILL.md` | 8 | CODE_FIX | Applied | LIBRARY:TA8620 |
 | T59 | Use standard libraries for cryptography | `skills/crypto/T59-python/SKILL.md` | 8 | CODE_FIX | Pending | LIBRARY:TA8547 |
 | T60 | Use correct and approved cryptographic algorithms, parameters, and key lengths | `skills/crypto/T60-python/SKILL.md` | 8 | CODE_FIX | Pending | LIBRARY:TA9492 |
 | T4443 | Prevent cryptographic failures (Bash/Shell) | `skills/crypto/T4443-prevent-cryptographic-failures-bash-shell/SKILL.md` | 8 | CODE_FIX | Pending | TEMPLATE |
