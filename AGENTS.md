@@ -155,7 +155,7 @@ Work one skill file at a time and update its `**Status:**` line as you go.
 | T7380 | Avoid OS command and dynamic code execution on user input (FastAPI) | `skills/input-validation/T7380-avoid-os-command-and-dynamic-code-execution-on-user-input/SKILL.md` | 10 | CODE_FIX | Applied | TEMPLATE |
 | T7381 | Use safe parsers and never deserialize untrusted binary data (FastAPI) | `skills/input-validation/T7381-use-safe-parsers-and-never-deserialize-untrusted-binary-da/SKILL.md` | 10 | CODE_FIX | Applied | TEMPLATE |
 | T2599 | Protect against connection string parameter pollution | `skills/input-validation/T2599-protect-against-connection-string-parameter-pollution/SKILL.md` | 9 | CODE_FIX | Applied | TEMPLATE |
-| T36 | Escape untrusted data in HTML, HTML attributes, CSS, and JavaScript | `skills/input-validation/T36-python/SKILL.md` | 8 | CODE_FIX | Pending | LIBRARY:TA9293 |
+| T36 | Escape untrusted data in HTML, HTML attributes, CSS, and JavaScript | `skills/input-validation/T36-python/SKILL.md` | 8 | CODE_FIX | Applied | LIBRARY:TA9293 |
 | T1144 | Prevent Server-Side Template Injection (SSTI) | `skills/input-validation/T1144-python/SKILL.md` | 8 | CODE_FIX | Pending | LIBRARY:TA9360 |
 | T1365 | Mitigate Server Side Request Forgery | `skills/input-validation/T1365-python/SKILL.md` | 8 | CODE_FIX | Pending | LIBRARY:TA8521 |
 | T4434 | Prevent injection attacks (Bash/Shell) | `skills/input-validation/T4434-python/SKILL.md` | 8 | CODE_FIX | Pending | LIBRARY:TA8524 |

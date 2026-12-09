@@ -2603,3 +2603,212 @@ def test_no_cleartext_transfer_or_remote_shell_clients_are_used():
     for module in ("ftplib", "telnetlib", "smtplib", "poplib", "imaplib"):
         found = _grep_app_code(rf"^\s*(import|from)\s+{module}\b")
         assert found == "", found
+
+
+# ---------------------------------------------------------------------------
+# Output encoding: the only HTML this service emits (T36)
+# ---------------------------------------------------------------------------
+#
+# This is a JSON API with no template engine, so there is no auto-escaping to
+# rely on and nowhere for user content to be interpolated into markup. The
+# exceptions are the three documentation pages, which build HTML with f-string
+# interpolation -- so those are where the encoding has to be correct, and the
+# rest of these tests are about keeping the surface that small.
+
+HOSTILE_TITLE = "</title><script>alert(1)</script>"
+HOSTILE_ROOT_PATH = '/x" onload="alert(2)'
+
+
+def _docs_page(path, title, root_path):
+    """Render a documentation page with hostile values interpolated into it."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import main
+
+    previous = settings.TITLE
+    settings.TITLE = title
+    try:
+        app = FastAPI(docs_url=None, redoc_url=None)
+        app.root_path = root_path
+        main.setup_static_files_and_docs(app)
+        return TestClient(app).get(path).text
+    finally:
+        settings.TITLE = previous
+
+
+@pytest.mark.parametrize("path", ["/", "/docs", "/redoc"])
+def test_documentation_pages_escape_interpolated_values(path):
+    """The title and both URLs are escaped for the context they land in (T36).
+
+    FastAPI escapes the JSON it embeds in the page's <script>, but the title
+    goes into element content and the URLs into attributes through plain
+    f-string interpolation. Nothing here is attacker-controlled today, which
+    is precisely why it would go unnoticed: root_path is what gets wired to an
+    environment variable the day this service runs behind a proxy at a
+    sub-path.
+    """
+    body = _docs_page(path, HOSTILE_TITLE, HOSTILE_ROOT_PATH)
+
+    # No breakout of element content, and no new attribute on the <link> or
+    # <redoc> tags: a raw quote is what ends an attribute and lets the next
+    # word become an event handler.
+    assert HOSTILE_TITLE not in body
+    assert HOSTILE_ROOT_PATH not in body
+    assert "<script>alert(1)</script>" not in body
+    assert 'onload="alert(2)"' not in body
+
+    # And the values are still present, escaped, rather than dropped -- which
+    # would make this test pass without any encoding at all.
+    assert "&lt;/title&gt;" in body
+    assert "&quot;" in body
+
+
+def test_the_single_quote_is_escaped_for_the_inline_script_context():
+    """The openapi URL is interpolated into a quoted JS string (T36).
+
+    get_swagger_ui_html writes `url: '{openapi_url}'` inside <script>. HTML
+    entities are not decoded there, so escaping the quote is what keeps a
+    value from closing the string -- and html.escape(quote=True) covers the
+    single quote as &#x27;, not just the double.
+    """
+    body = _docs_page("/docs", settings.TITLE, "/a'+alert(1)+'b")
+    assert "'+alert(1)+'" not in body
+    assert "&#x27;" in body
+
+
+def test_production_emits_no_html_at_all():
+    """The documentation pages were re-added after being disabled (T36).
+
+    init_app passes docs_url=None and redoc_url=None, but
+    setup_static_files_and_docs declared /, /docs and /redoc itself, which put
+    them straight back. Only /openapi.json stayed gone, so production served
+    three HTML pages that rendered against a 404. They are now mounted outside
+    production only, which also means production emits no HTML and so has no
+    output-encoding context at all.
+    """
+    probe = (
+        "from fastapi.testclient import TestClient\n"
+        "import main\n"
+        "c = TestClient(main.app)\n"
+        "for p in ('/', '/docs', '/redoc', '/openapi.json'):\n"
+        "    r = c.get(p)\n"
+        "    print(p, r.status_code, r.headers.get('content-type'))"
+    )
+    result = _run_with_dotenv(
+        probe,
+        ENV="production",
+        ALLOWED_HOSTS="testserver",
+        SERVER_URL="https://api.restaurant.com/",
+        JWT_SECRET_KEY="a-real-environment-supplied-key-long-01",
+        POSTGRES_PASSWORD="real-pg-password-16",
+    )
+    assert result.returncode == 0, result.stderr
+    reported = [
+        line.split() for line in result.stdout.strip().splitlines() if line.startswith("/")
+    ]
+    assert len(reported) == 4, result.stdout
+    for path, status, content_type in reported:
+        assert status == "404", (path, status)
+        assert "text/html" not in content_type, (path, content_type)
+
+
+def test_development_still_serves_the_documentation():
+    """Positive control: the test above must not pass by breaking the pages."""
+    body = _docs_page("/docs", settings.TITLE, "")
+    assert "swagger-ui" in body
+    assert "/openapi.json" in body
+
+
+def test_no_api_route_declares_an_html_response(anon_client):
+    """A reflected payload needs an HTML context to execute in (T36).
+
+    Swept across the whole mounted surface rather than a hand-written list,
+    so a route added later is covered without anyone remembering to come back
+    here. The documentation pages are declared with app.get directly and are
+    not APIRoutes, so they are deliberately outside this sweep -- they have
+    their own tests above.
+    """
+    from starlette.responses import HTMLResponse
+
+    routes = _api_routes()
+    assert len(routes) > 20, f"the route walker found only {len(routes)}"
+    for (verb, path), route in routes.items():
+        assert route.response_class is not HTMLResponse, (verb, path)
+        media_type = getattr(route, "media_type", None)
+        assert media_type in (None, "application/json"), (verb, path, media_type)
+
+    # And live, on routes reachable without a credential, with the status
+    # asserted so a 404 cannot stand in for a JSON content type.
+    for path, expected in (("/healthcheck", 200), ("/menu", 200)):
+        response = anon_client.get(path)
+        assert response.status_code == expected, (path, response.status_code)
+        assert response.headers["content-type"].startswith("application/json")
+
+
+def test_json_responses_cannot_be_sniffed_into_html(anon_client):
+    """nosniff is the control that keeps JSON from being rendered as HTML.
+
+    Without it a browser asked to navigate to a JSON response containing a
+    reflected payload can decide the body looks like markup and execute it,
+    which turns an unescaped value in a JSON field into stored XSS without any
+    HTML context on the server at all.
+    """
+    for path, expected in (("/healthcheck", 200), ("/menu", 200), ("/nope", 404)):
+        response = anon_client.get(path)
+        assert response.status_code == expected, (path, response.status_code)
+        assert response.headers.get("x-content-type-options") == "nosniff", path
+
+
+def test_error_messages_do_not_reflect_caller_supplied_markup(customer_client):
+    """The one error message built from request data is built from an int.
+
+    create_order reports "Menu item with ID {id} not found", which is the
+    Decision Table's row about error pages containing user-controlled data.
+    The id is typed int on the request model, so markup is refused by
+    validation before the message exists -- that typing is what makes the
+    interpolation safe, not the message's wording, so both halves are
+    asserted: the markup is rejected, and the message that does get built
+    reaches the caller carrying only a number.
+    """
+    order = {"delivery_address": "1 Test St", "phone_number": "5551234"}
+
+    markup = customer_client.post(
+        "/orders",
+        json={**order, "items": [{"menu_item_id": "<img src=x onerror=alert(1)>", "quantity": 1}]},
+    )
+    assert markup.status_code == 422, markup.text
+    # Pydantic's default body carries an `input` field holding the rejected
+    # value verbatim, which reflected the markup straight back. The handler in
+    # init_app drops it, keeping loc/msg/type.
+    assert "<img" not in markup.text, markup.text
+    assert "onerror" not in markup.text, markup.text
+    reported = markup.json()["detail"][0]
+    assert set(reported) == {"loc", "msg", "type"}, reported
+    assert reported["loc"][-1] == "menu_item_id", reported
+
+    # The branch that does interpolate, reached with a well-formed id that
+    # matches no menu item.
+    missing = customer_client.post(
+        "/orders", json={**order, "items": [{"menu_item_id": 999999, "quantity": 1}]}
+    )
+    assert missing.status_code == 404, missing.text
+    assert missing.json()["detail"] == "Menu item with ID 999999 not found"
+    assert missing.headers["content-type"].startswith("application/json")
+
+
+def test_no_template_engine_or_html_response_is_used_outside_the_docs():
+    """Keep the HTML surface to the three pages above (T36).
+
+    A template engine without auto-escaping, or a hand-built HTMLResponse, is
+    how user content reaches a markup context in a service that otherwise has
+    none. Neither is present; this fails if one is introduced.
+    """
+    for pattern in (
+        r"Jinja2Templates",
+        r"TemplateResponse",
+        r"HTMLResponse",
+        r"\|\s*safe",
+    ):
+        found = _grep_app_code(pattern)
+        assert found == "", found

@@ -1,9 +1,11 @@
 from apis.router import api_router
-from audit import RequestContextMiddleware, configure_logging
+from audit import RequestContextMiddleware, audit, configure_logging
 from config import ENV, ENVIRONMENT, settings
 from dependency_guard import assert_patched_dependencies
-from fastapi import FastAPI
+from fastapi import FastAPI, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from rate_limiting import limiter
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -60,6 +62,33 @@ def init_app():
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request, exc):
+        """Report what was wrong without quoting back what was sent (T36).
+
+        Pydantic's default body includes an `input` field holding the rejected
+        value verbatim, so a request carrying markup gets that markup
+        reflected in the response. The JSON content type and nosniff keep it
+        from executing in a browser, but a client that renders `detail` into
+        the page -- which is the obvious thing to do with a validation
+        message -- turns it into cross-site scripting anyway, and the echo
+        earns nothing: the caller already knows what it sent.
+
+        `loc`, `msg` and `type` are kept, so a client can still point at the
+        offending field. `ctx` goes with `input` because it carries
+        value-derived detail, and `url` is a link to Pydantic's docs.
+        """
+        audit("request_validation_failed", path=request.url.path)
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={
+                "detail": [
+                    {"loc": error.get("loc"), "msg": error.get("msg"), "type": error.get("type")}
+                    for error in exc.errors()
+                ]
+            },
+        )
+
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 

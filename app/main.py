@@ -1,6 +1,7 @@
+import html
 from pathlib import Path
 
-from config import settings
+from config import ENV, ENVIRONMENT, settings
 from db.base import Base
 from db.session import assert_runtime_least_privilege, engine
 from fastapi import FastAPI
@@ -16,7 +17,14 @@ STATIC_DIR = (Path(__file__).resolve().parent / "static").resolve()
 
 
 def setup_static_files_and_docs(app: FastAPI):
-    """Setup static files and custom documentation endpoints with favicon"""
+    """Mount the static tree, and the documentation pages outside production.
+
+    These three routes are the only HTML this service emits; everything else
+    is JSON. They are also the reason production used to serve documentation
+    despite init_app passing docs_url=None and redoc_url=None -- declaring
+    them here put them straight back, and only /openapi.json stayed gone, so
+    production shipped three pages that rendered against a 404.
+    """
     if not STATIC_DIR.is_dir():
         raise RuntimeError(f"static directory missing: {STATIC_DIR}")
 
@@ -26,28 +34,40 @@ def setup_static_files_and_docs(app: FastAPI):
         name="static",
     )
 
-    @app.get("/", include_in_schema=False)
-    def root_docs():
+    if ENVIRONMENT is ENV.PRODUCTION:
+        return
+
+    # Escaped for the context each value lands in. FastAPI escapes the JSON it
+    # embeds in the page's <script>, but the title goes into element content
+    # and both URLs go into attributes through plain f-string interpolation,
+    # with no template engine and so no auto-escaping to fall back on. None of
+    # these three values is attacker-controlled today -- the title is a
+    # literal and root_path is empty -- but root_path is exactly what gets
+    # wired to an environment variable the day this runs behind a proxy at a
+    # sub-path, and quote=True is what stops a value containing a quote from
+    # ending the attribute and starting an event handler.
+    title = html.escape(settings.TITLE, quote=True)
+    openapi_url = html.escape(f"{app.root_path}/openapi.json", quote=True)
+    favicon_url = html.escape(
+        f"{app.root_path}/static/img/favicon-32x32.png", quote=True
+    )
+
+    def swagger():
         return get_swagger_ui_html(
-            openapi_url=f"{app.root_path}/openapi.json",
-            title=settings.TITLE,
-            swagger_favicon_url=f"{app.root_path}/static/img/favicon-32x32.png",
+            openapi_url=openapi_url,
+            title=title,
+            swagger_favicon_url=favicon_url,
         )
 
-    @app.get("/docs", include_in_schema=False)
-    def overridden_swagger():
-        return get_swagger_ui_html(
-            openapi_url=f"{app.root_path}/openapi.json",
-            title=settings.TITLE,
-            swagger_favicon_url=f"{app.root_path}/static/img/favicon-32x32.png",
-        )
+    app.get("/", include_in_schema=False)(swagger)
+    app.get("/docs", include_in_schema=False)(swagger)
 
     @app.get("/redoc", include_in_schema=False)
     def overridden_redoc():
         return get_redoc_html(
-            openapi_url=f"{app.root_path}/openapi.json",
-            title=settings.TITLE,
-            redoc_favicon_url=f"{app.root_path}/static/img/favicon-32x32.png",
+            openapi_url=openapi_url,
+            title=title,
+            redoc_favicon_url=favicon_url,
         )
 
 
