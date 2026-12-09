@@ -2,13 +2,16 @@ from typing import List
 
 from apis.auth.schemas import User
 from apis.auth.utils import get_current_user
+from apis.envelope import ItemsEnvelope
 from apis.referrals.schemas import DiscountCouponRead
 from apis.referrals.utils import get_referral_code
+from apis.strict import StrictModel
 from db.models import DiscountCoupon
 from db.models import User as UserModel
 from db.session import get_db
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, constr
+from rate_limiting import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from sqlalchemy.orm import Session
 from typing_extensions import Annotated
 
@@ -23,8 +26,8 @@ class ReferralCodeResponse(BaseModel):
     code: str
 
 
-class ApplyReferralRequest(BaseModel):
-    referral_code: str
+class ApplyReferralRequest(StrictModel):
+    referral_code: constr(min_length=1, max_length=64)
 
 
 class ApplyReferralResponse(BaseModel):
@@ -33,7 +36,7 @@ class ApplyReferralResponse(BaseModel):
 
 
 @router.get("/referral-code", response_model=ReferralCodeResponse)
-async def get_referral_code_endpoint(
+def get_referral_code_endpoint(
     current_user: Annotated[User, Depends(get_current_user)],
     db: Session = Depends(get_db),
 ):
@@ -45,7 +48,7 @@ async def get_referral_code_endpoint(
 
 
 @router.post("/apply-referral", response_model=ApplyReferralResponse)
-async def apply_referral_code(
+def apply_referral_code(
     request: ApplyReferralRequest,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Session = Depends(get_db),
@@ -74,13 +77,21 @@ async def apply_referral_code(
     )
 
 
-@router.get("/discount-coupons", response_model=List[DiscountCouponRead])
-async def get_discount_coupons(
+@router.get("/discount-coupons", response_model=ItemsEnvelope[DiscountCouponRead])
+def get_discount_coupons(
     current_user: Annotated[User, Depends(get_current_user)],
+    skip: int = Query(0, ge=0),
+    limit: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
     db: Session = Depends(get_db),
 ):
-    """Retrieve all discount coupons for the current user."""
+    """Retrieve a bounded page of discount coupons for the current user."""
     coupons = (
-        db.query(DiscountCoupon).filter(DiscountCoupon.user_id == current_user.id).all()
+        db.query(DiscountCoupon)
+        .filter(DiscountCoupon.user_id == current_user.id)
+        # Deterministic order so pages do not overlap or skip rows.
+        .order_by(DiscountCoupon.id)
+        .offset(skip)
+        .limit(limit)
+        .all()
     )
-    return coupons
+    return {"items": coupons}

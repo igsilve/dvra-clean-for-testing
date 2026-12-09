@@ -1,0 +1,15 @@
+# Secrets are supplied through read-only mounts outside the code tree; a .env
+# here would be a second, weaker source inside it.
+.env
+.env.*
+*.pem
+*.key
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Generated inside the build from poetry.lock. Committing it would create a
+# second source of resolved versions that can drift from the lock file, and
+# only one of the two can be the one the build actually honours.
+/requirements.txt

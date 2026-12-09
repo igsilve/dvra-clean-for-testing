@@ -1,20 +1,23 @@
 from typing import Optional
 
-from pydantic import BaseModel
+from apis.strict import OptionalUserText, StrictModel, UserText
+from pydantic import BaseModel, Field, constr
 
 
-class MenuItemCreate(BaseModel):
-    name: str
-    price: float
-    category: str
-    image_url: Optional[str] = None
-    description: Optional[str] = None
+class MenuItemCreate(StrictModel):
+    name: constr(min_length=1, max_length=120)
+    # Bounded and non-negative: price reaches the order total calculation, so
+    # a negative value would credit the customer.
+    price: float = Field(ge=0, le=100_000)
+    category: constr(min_length=1, max_length=60)
+    image_url: Optional[constr(max_length=2048)] = None
+    description: Optional[constr(max_length=1000)] = None
 
 
 class MenuItem(BaseModel):
     id: int
-    name: str
+    name: UserText
     price: float
-    category: str
-    description: Optional[str] = None
+    category: UserText
+    description: OptionalUserText = None
     image_base64: Optional[str] = None

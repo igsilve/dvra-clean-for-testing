@@ -1,0 +1,34 @@
+version: 2
+
+# Exact pins mean nothing ever updates by itself - which is the point, but it
+# also means an advisory published tomorrow sits unnoticed until someone looks.
+# These raise version changes as pull requests, so an upgrade is a reviewable
+# change with the test suite and dependency audit run against it, rather than
+# something resolved silently at build time.
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 10
+    # Grouped so a routine patch sweep is one review rather than twenty, while
+    # major versions still arrive one at a time for individual judgement.
+    groups:
+      patch-and-minor:
+        update-types: ["minor", "patch"]
+
+  # The pinned action SHAs are immutable by design, so without this they would
+  # stay at whatever commit they were pinned to indefinitely.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 10
+
+  # The digest-pinned base images have the same problem: a digest never moves,
+  # so a patched base image is only adopted if something proposes it.
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 10

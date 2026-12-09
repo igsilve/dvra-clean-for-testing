@@ -1,37 +1,251 @@
 services:
-  web:
-    build: .
-    command: bash -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8091 --workers 1 --reload"
-    volumes:
-      - ./app/:/app/
+  # Terminates TLS and absorbs malformed, oversized and slow requests, so the
+  # application process only ever sees well-formed ones. The application port
+  # is not published, so this is the only way in.
+  proxy:
+    image: nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    depends_on:
+      web:
+        condition: service_started
     ports:
-      - 8091:8091
+      - 80:80
+      - 443:443
+    volumes:
+      - ./proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+    cap_drop:
+      - ALL
+    cap_add:
+      # Binding 80 and 443 and dropping to the nginx user.
+      - NET_BIND_SERVICE
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    # Records leave the process as stdout and are owned by the runtime from
+    # that point on, so the application cannot rewrite or truncate what it
+    # has already written. Bounded so a log-filling flood cannot fill the
+    # host's disk, which would take the database down with it.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+      - /var/cache/nginx:rw,noexec,nosuid,size=16m
+      - /var/run:rw,noexec,nosuid,size=1m
+    secrets:
+      - tls_certificate
+      - tls_private_key
+
+  web:
+    build:
+      context: .
+      # Passed through so a locally built image records its origin too; an
+      # image that cannot say which commit produced it is the same problem
+      # whether it was built in the pipeline or on a laptop.
+      args:
+        VCS_REF: ${VCS_REF:-}
+        BUILD_DATE: ${BUILD_DATE:-}
+        VERSION: ${VERSION:-}
+    # Runtime only. Migrations run as a separate account in the migrate
+    # service, so the serving process never holds DDL rights.
+    # No --reload: the reloader watches and re-executes source at run time,
+    # which is a code-execution path the serving process has no need for.
+    # One worker: the rate limiter and the authentication throttle keep their
+    # counters in process memory, so each additional worker divides every limit
+    # by one more. Raising this requires moving those counters to a shared
+    # store first.
+    # Concurrency and timeouts are bounded so a client holding connections
+    # open cannot occupy the server indefinitely. --proxy-headers is
+    # deliberately absent: the application decides for itself whether to
+    # believe X-Forwarded-Proto, based on a trust list that fails closed, and
+    # letting uvicorn rewrite the scheme first would satisfy that check before
+    # it ran. --no-server-header withholds the server banner.
+    command: >
+      uvicorn main:app --host 0.0.0.0 --port 8091
+      --workers 1
+      --limit-concurrency 256
+      --limit-max-requests 10000
+      --timeout-keep-alive 5
+      --no-server-header
+    # The source is baked into the image, read-only and owned by root. Mounting
+    # the host directory over it would hand the container a writable copy and
+    # undo both.
+    # Not published to the host at all. A reverse proxy on this network
+    # reaches it by service name; nothing outside reaches it directly.
+    expose:
+      - 8091
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    # No standing privilege: the runtime drops every capability it is given by
+    # default and cannot acquire more, so a command-execution flaw has nothing
+    # to escalate into.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    # Records leave the process as stdout and are owned by the runtime from
+    # that point on, so the application cannot rewrite or truncate what it
+    # has already written. Bounded so a log-filling flood cannot fill the
+    # host's disk, which would take the database down with it.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    # The one writable path, and nothing may be executed from it.
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    ulimits:
+      nproc: 256
+      nofile:
+        soft: 1024
+        hard: 2048
+    # Credentials are resolved at run time from the host secret store and are
+    # never written into the compose file or the image.
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:?must be supplied}
+      - POSTGRES_SERVER=db
+      # Only the fronting proxy's network may assert the original scheme.
+      # Anything else presenting X-Forwarded-Proto is ignored.
+      - TRUSTED_PROXIES=${PROXY_NETWORK:-172.28.0.0/16}
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=${POSTGRES_DB:?must be supplied}
+      - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password
+      - JWT_SECRET_KEY_FILE=/run/secrets/jwt_secret_key
+      - FIELD_ENCRYPTION_KEY_FILE=/run/secrets/field_encryption_key
+    secrets:
+      - postgres_password
+      - jwt_secret_key
+      - field_encryption_key
+  # Schema changes run under their own account with DDL rights that the
+  # application account does not have.
+  migrate:
+    build:
+      context: .
+      args:
+        VCS_REF: ${VCS_REF:-}
+        BUILD_DATE: ${BUILD_DATE:-}
+        VERSION: ${VERSION:-}
+    command: bash -c "alembic upgrade head"
+    # Holds DDL rights, so it gets the same isolation as the runtime: a
+    # privileged sibling on the same network is the way around a hardened web
+    # container.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    # Records leave the process as stdout and are owned by the runtime from
+    # that point on, so the application cannot rewrite or truncate what it
+    # has already written. Bounded so a log-filling flood cannot fill the
+    # host's disk, which would take the database down with it.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     depends_on:
       db:
         condition: service_healthy
-    privileged: true
-    cap_add:
-      - SYS_ADMIN
     environment:
-      - POSTGRES_USER=admin
-      - POSTGRES_PASSWORD=password
+      - POSTGRES_USER=${POSTGRES_MIGRATION_USER:?must be supplied}
       - POSTGRES_SERVER=db
       - POSTGRES_PORT=5432
-      - POSTGRES_DB=restaurant
+      - POSTGRES_DB=${POSTGRES_DB:?must be supplied}
+      - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_migration_password
+      - JWT_SECRET_KEY_FILE=/run/secrets/jwt_secret_key
+    secrets:
+      - postgres_migration_password
+      - jwt_secret_key
   db:
-    image: postgres:15.4-alpine
+    # Bounded too: Postgres logs connection errors and failed statements, and
+    # an unbounded log is a way to fill the host's disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    # Pinned by digest: a tag can be repointed at a different image.
+    image: postgres:15.4-alpine@sha256:35ce2187f2f7fb75e8e79493e13743596c21eb3789ff41ece145ae04d06e93a5
+    cap_drop:
+      - ALL
+    # Postgres drops from root to the postgres user at startup.
+    cap_add:
+      - CHOWN
+      - DAC_READ_SEARCH
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    # Serves TLS so the application's sslmode=require is satisfiable. Without
+    # this the connection carries credentials and personal data in the clear
+    # across the container network, which anything on that network can read.
+    command: >
+      postgres
+      -c ssl=on
+      -c ssl_cert_file=/run/secrets/tls_certificate
+      -c ssl_key_file=/run/secrets/db_tls_private_key
+      -c ssl_min_protocol_version=TLSv1.2
     volumes:
       - pg_volume:/var/lib/postgresql/data/
+      - ./db-init/:/docker-entrypoint-initdb.d/:ro
     environment:
-      - POSTGRES_USER=admin
-      - POSTGRES_PASSWORD=password
-      - POSTGRES_DB=restaurant
+      # The cluster owner is the migration account. The application role is
+      # created by the init script below with no DDL or superuser rights.
+      - POSTGRES_USER=${POSTGRES_MIGRATION_USER:?must be supplied}
+      - POSTGRES_DB=${POSTGRES_DB:?must be supplied}
+      - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_migration_password
+      - APP_DB_USER=${POSTGRES_USER:?must be supplied}
       - PGDATA=/var/lib/postgresql/data/pgdata
+    secrets:
+      - postgres_migration_password
+      - postgres_password
+      - tls_certificate
+      # Same key material, mounted with the ownership and 0600 mode the
+      # postgres user requires; the server refuses to start otherwise.
+      - source: tls_private_key
+        target: db_tls_private_key
+        uid: "70"
+        gid: "70"
+        mode: 0600
     healthcheck:
       test: ["CMD", "sh", "-c", "pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
+
       interval: 5s
       start_period: 5s
     expose: 
       - 5432
 volumes:
   pg_volume:
+secrets:
+  # Generate each with a CSPRNG, e.g. `openssl rand -base64 48`, and store it
+  # in the secret manager. Rotatable without a code change: replace the
+  # secret and restart. Nothing in this repository ever contains the value.
+  postgres_password:
+    external: true
+  postgres_migration_password:
+    external: true
+  jwt_secret_key:
+    external: true
+  field_encryption_key:
+    external: true
+  tls_certificate:
+    external: true
+  tls_private_key:
+    external: true
+networks:
+  default:
+    ipam:
+      config:
+        # Fixed so TRUSTED_PROXIES can name the proxy's range precisely rather
+        # than trusting whatever subnet Docker happens to allocate.
+        - subnet: ${PROXY_NETWORK:-172.28.0.0/16}

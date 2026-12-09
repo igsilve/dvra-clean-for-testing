@@ -1,14 +1,21 @@
-import random
-import string
+import secrets
 
 from db.models import User
 from sqlalchemy.orm import Session
 
+# 160 bits: not enumerable, and two codes cannot be correlated.
+REFERRAL_CODE_BYTES = 20
+
 
 def _generate_code() -> str:
-    """Generate an 8-character uppercase alphanumeric code."""
-    characters = string.ascii_uppercase + string.digits
-    return "".join(random.choice(characters) for _ in range(8))
+    """Generate an unguessable referral code.
+
+    A referral code is redeemable for a discount and links two accounts, so
+    it is both a credential and a pseudonymous identifier. Eight characters
+    over a 36-symbol alphabet is about 41 bits, which is enumerable; 160
+    bits of CSPRNG output is neither guessable nor correlatable.
+    """
+    return secrets.token_urlsafe(REFERRAL_CODE_BYTES)
 
 
 def get_referral_code(db: Session, db_user: User) -> str:

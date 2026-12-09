@@ -12,7 +12,7 @@ def test_create_order_succesfully_returns_201(customer_client, test_db):
 
     order_data = {
         "delivery_address": "123 Main St",
-        "phone_number": "555-1234",
+        "phone_number": "15551234000",
         "items": [{"menu_item_id": menu_item.id, "quantity": 2}],
     }
 
@@ -26,7 +26,7 @@ def test_create_order_succesfully_returns_201(customer_client, test_db):
 
     assert orders_response.get("id") is not None
     assert orders_response.get("delivery_address") == "123 Main St"
-    assert orders_response.get("phone_number") == "555-1234"
+    assert orders_response.get("phone_number") == "15551234000"
     assert orders_response.get("items") == order_data["items"]
     assert orders_response.get("user_id") is not None
     assert orders_response.get("status") == "Pending"
@@ -35,7 +35,7 @@ def test_create_order_succesfully_returns_201(customer_client, test_db):
 def test_create_order_with_invalid_menu_item_id_returns_404(customer_client, test_db):
     order_data = {
         "delivery_address": "123 Main St",
-        "phone_number": "555-1234",
+        "phone_number": "15551234000",
         "items": [{"menu_item_id": 999, "quantity": 2}],
     }
 
@@ -57,7 +57,7 @@ def test_create_order_with_invalid_quantity_returns_422(customer_client, test_db
 
     order_data = {
         "delivery_address": "123 Main St",
-        "phone_number": "555-1234",
+        "phone_number": "15551234000",
         "items": [{"menu_item_id": menu_item.id, "quantity": -1}],
     }
 
@@ -67,7 +67,9 @@ def test_create_order_with_invalid_quantity_returns_422(customer_client, test_db
     )
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
-    assert response.json().get("detail") == "Quantity must be greater than 0"
+    # Rejected by the request model now, so it never reaches the handler.
+    errors = response.json()["detail"]
+    assert any(error["loc"][-1] == "quantity" for error in errors)
 
 
 def test_create_order_unauthorised_returns_401(anon_client):
@@ -90,7 +92,7 @@ def test_get_orders_returns_one_item_with_200(customer_client, test_db):
     test_db.commit()
 
     # Create an order and add to the database
-    order = Order(delivery_address="123 Main St", phone_number="555-1234", user_id=3)
+    order = Order(delivery_address="123 Main St", phone_number="15551234000", user_id=3)
     test_db.add(order)
     test_db.commit()
 
@@ -103,13 +105,13 @@ def test_get_orders_returns_one_item_with_200(customer_client, test_db):
     response = customer_client.get("/orders")
 
     assert response.status_code == status.HTTP_200_OK
-    orders_response = response.json()
+    orders_response = response.json()["items"]
 
     # Assertions for the response
     assert len(orders_response) == 1
     assert orders_response[0].get("id") == order.id
     assert orders_response[0].get("delivery_address") == "123 Main St"
-    assert orders_response[0].get("phone_number") == "555-1234"
+    assert orders_response[0].get("phone_number") == "15551234000"
     assert (
         len(orders_response[0].get("items")) == 1
     )  # Checking there is exactly one item in the order
@@ -123,7 +125,7 @@ def test_get_orders_empty_returns_empty_list_with_200(customer_client):
     response = customer_client.get("/orders")
 
     assert response.status_code == status.HTTP_200_OK
-    orders_response = response.json()
+    orders_response = response.json()["items"]
 
     assert len(orders_response) == 0
 
@@ -147,8 +149,12 @@ def test_get_order_should_return_200_on_success(customer_client, test_db):
     test_db.add(menu_item)
     test_db.commit()
 
-    # Create an order and add to the database
-    order = Order(delivery_address="123 Main St", phone_number="555-1234", user_id=1)
+    # The order must belong to the authenticated caller; the endpoint now
+    # scopes the lookup by owner.
+    caller = test_db.query(User).filter(User.username == "customer").one()
+    order = Order(
+        delivery_address="123 Main St", phone_number="15551234000", user_id=caller.id
+    )
     test_db.add(order)
     test_db.commit()
 
@@ -166,8 +172,8 @@ def test_get_order_should_return_200_on_success(customer_client, test_db):
     # Assertions for the response
     assert order_response.get("id") == order.id
     assert order_response.get("delivery_address") == "123 Main St"
-    assert order_response.get("phone_number") == "555-1234"
-    assert order_response.get("user_id") == 1
+    assert order_response.get("phone_number") == "15551234000"
+    assert order_response.get("user_id") == caller.id
     assert order_response.get("status") == "Pending"
     assert (
         len(order_response.get("items")) == 1
@@ -177,7 +183,7 @@ def test_get_order_should_return_200_on_success(customer_client, test_db):
 
 
 def test_get_order_should_return_401_for_unauthenticated(anon_client, test_db):
-    order = Order(delivery_address="123 Main St", phone_number="555-1234", user_id=1)
+    order = Order(delivery_address="123 Main St", phone_number="15551234000", user_id=1)
     test_db.add(order)
     test_db.commit()
 
@@ -215,7 +221,7 @@ def test_create_order_with_multiple_items(customer_client, test_db):
 
     order_data = {
         "delivery_address": "123 Pizza Street",
-        "phone_number": "555-6789",
+        "phone_number": "15556789000",
         "items": [
             {"menu_item_id": item1.id, "quantity": 1},
             {"menu_item_id": item2.id, "quantity": 1},
@@ -228,7 +234,7 @@ def test_create_order_with_multiple_items(customer_client, test_db):
     response_json = response.json()
     assert len(response_json.get("items")) == 2
     assert response_json.get("delivery_address") == "123 Pizza Street"
-    assert response_json.get("phone_number") == "555-6789"
+    assert response_json.get("phone_number") == "15556789000"
 
 
 def test_list_multiple_orders(customer_client, test_db):
@@ -252,7 +258,7 @@ def test_list_multiple_orders(customer_client, test_db):
     response = customer_client.get("/orders")
 
     assert response.status_code == status.HTTP_200_OK
-    response_json = response.json()
+    response_json = response.json()["items"]
     assert len(response_json) == 2
     assert response_json[0]["delivery_address"] in ["456 Main St", "789 Side St"]
     assert response_json[1]["delivery_address"] in ["456 Main St", "789 Side St"]
@@ -302,7 +308,7 @@ def test_create_order_calculates_final_price_without_coupon(customer_client, tes
 
     order_data = {
         "delivery_address": "123 Main St",
-        "phone_number": "555-1234",
+        "phone_number": "15551234000",
         "items": [{"menu_item_id": menu_item.id, "quantity": 2}],
     }
 
@@ -341,7 +347,7 @@ def test_create_order_with_valid_coupon_applies_discount(customer_client, test_d
 
     order_data = {
         "delivery_address": "123 Main St",
-        "phone_number": "555-1234",
+        "phone_number": "15551234000",
         "items": [{"menu_item_id": menu_item.id, "quantity": 1}],
         "coupon_id": coupon.id,
     }
@@ -379,7 +385,7 @@ def test_create_order_with_coupon_marks_coupon_as_used(customer_client, test_db)
 
     order_data = {
         "delivery_address": "123 Main St",
-        "phone_number": "555-1234",
+        "phone_number": "15551234000",
         "items": [{"menu_item_id": menu_item.id, "quantity": 1}],
         "coupon_id": coupon.id,
     }
@@ -413,7 +419,7 @@ def test_create_order_with_already_used_coupon_returns_400(customer_client, test
 
     order_data = {
         "delivery_address": "123 Main St",
-        "phone_number": "555-1234",
+        "phone_number": "15551234000",
         "items": [{"menu_item_id": menu_item.id, "quantity": 1}],
         "coupon_id": coupon.id,
     }
@@ -438,7 +444,7 @@ def test_create_order_with_coupon_not_belonging_to_user_returns_404(
     other_user = User(
         id=200,
         username="other_user",
-        password=get_password_hash("password"),
+        password=get_password_hash("correct-horse-battery"),
         first_name="Other",
         last_name="User",
         phone_number="9999",
@@ -455,7 +461,7 @@ def test_create_order_with_coupon_not_belonging_to_user_returns_404(
 
     order_data = {
         "delivery_address": "123 Main St",
-        "phone_number": "555-1234",
+        "phone_number": "15551234000",
         "items": [{"menu_item_id": menu_item.id, "quantity": 1}],
         "coupon_id": coupon.id,
     }
@@ -476,7 +482,7 @@ def test_create_order_with_invalid_coupon_id_returns_404(customer_client, test_d
 
     order_data = {
         "delivery_address": "123 Main St",
-        "phone_number": "555-1234",
+        "phone_number": "15551234000",
         "items": [{"menu_item_id": menu_item.id, "quantity": 1}],
         "coupon_id": 99999,  # Non-existent coupon
     }
@@ -510,7 +516,7 @@ def test_create_order_with_multiple_items_calculates_total_price_correctly(
 
     order_data = {
         "delivery_address": "123 Main St",
-        "phone_number": "555-1234",
+        "phone_number": "15551234000",
         "items": [
             {"menu_item_id": item1.id, "quantity": 2},
             {"menu_item_id": item2.id, "quantity": 3},
@@ -559,7 +565,7 @@ def test_create_order_with_multiple_items_and_coupon_applies_discount_to_total(
 
     order_data = {
         "delivery_address": "123 Main St",
-        "phone_number": "555-1234",
+        "phone_number": "15551234000",
         "items": [
             {"menu_item_id": item1.id, "quantity": 1},
             {"menu_item_id": item2.id, "quantity": 1},
@@ -576,8 +582,18 @@ def test_create_order_with_multiple_items_and_coupon_applies_discount_to_total(
     assert order_response.get("final_price") == 22.50
 
 
-def test_get_order_status_returns_200_for_customer(customer_client, test_db):
+def test_get_order_status_returns_200_for_customer(customer_client, test_db, mocker):
     """Test that get_order_status endpoint successfully returns order status."""
+    # The delivery integration requires mutual TLS, so stand in for a peer that
+    # has been authenticated rather than calling out.
+    mocker.patch(
+        "apis.orders.services.get_order_status.fetch_order_status_from_delivery_service",
+        return_value={
+            "order_id": 1,
+            "status": "OnTheWay",
+            "delivery_notes": "Your order is on the way!",
+        },
+    )
     # Create a menu item and order
     menu_item = MenuItem(
         name="Pasta",
@@ -607,8 +623,7 @@ def test_get_order_status_returns_200_for_customer(customer_client, test_db):
 
     assert response.status_code == status.HTTP_200_OK
     response_json = response.json()
-    assert response_json.get("order_id") == order.id
-    assert response_json.get("status") == "ON_THE_WAY"  # From the simulated service
+    assert response_json.get("status") == "OnTheWay"
 
 
 def test_get_order_status_returns_401_for_unauthenticated(anon_client, test_db):
@@ -636,7 +651,7 @@ def test_get_order_status_customer_cannot_access_other_customers_order(
     other_customer = User(
         id=999,
         username="other_customer",
-        password=get_password_hash("password"),
+        password=get_password_hash("correct-horse-battery"),
         first_name="Other",
         last_name="Customer",
         phone_number="555-0000",

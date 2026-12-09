@@ -17,7 +17,7 @@ def test_get_menu_returns_200_with_data(test_db, anon_client):
     response = anon_client.get("/menu")
     assert response.status_code == 200
 
-    menu_items = response.json()
+    menu_items = response.json()["items"]
     assert len(menu_items) == 2
     assert menu_items[0]["name"] == "Item 1"
     assert menu_items[0]["price"] == 10.99
@@ -31,7 +31,7 @@ def test_create_menu_item_by_employee_or_chef_returns_201(
     menu_item_data = {
         "name": "Item 3",
         "price": 20.99,
-        "category": "",
+        "category": "Main",
         "description": "",
         "image_url": "",
     }
@@ -41,7 +41,7 @@ def test_create_menu_item_by_employee_or_chef_returns_201(
     menu_item_data = {
         "name": "Item 3",
         "price": 20.99,
-        "category": "",
+        "category": "Main",
         "description": "",
         "image_url": "",
     }

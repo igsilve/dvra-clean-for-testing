@@ -1,0 +1,105 @@
+name: release
+
+# Tag-triggered, so a release is an explicit act rather than a side effect of
+# pushing to a branch.
+on:
+  push:
+    tags: ["v*"]
+
+# Third-party actions are pinned to commit SHAs rather than tags. A tag is
+# mutable: whoever controls the action repository can repoint v4 at new code,
+# which then runs with this workflow's token and sees this checkout. The
+# trailing comment records the human-readable version the SHA corresponds to.
+
+# contents stays read: this workflow publishes an image, not a commit.
+# id-token: write is the OIDC identity cosign signs with, and is what makes
+# the signature attributable to this workflow rather than to a key that has
+# to be stored somewhere. packages: write is the registry push itself. Both
+# are the minimum for a signed release and nothing here needs more.
+permissions:
+  contents: read
+  id-token: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # The only job in this repository that may upload or certify an artifact,
+    # and it runs behind a named environment so that authority is held by the
+    # small reviewed group who may approve that environment rather than by
+    # anyone able to push a tag. The reviewer list is a platform setting; the
+    # requirement that publishing passes through it is this line.
+    environment: release
+    # Bounded so a hung or deliberately slow step cannot hold a worker,
+    # and its token, for the platform maximum.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Build and push, recording the digest
+        id: build
+        # --provenance records how the image was built and from what; --sbom
+        # records what went into it. Both are attached to the image, so a
+        # consumer can answer those questions without trusting this log.
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --provenance=true \
+            --sbom=true \
+            --build-arg "VCS_REF=${GITHUB_SHA}" \
+            --build-arg "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --build-arg "VERSION=${GITHUB_REF_NAME}" \
+            --tag "${IMAGE}:${GITHUB_REF_NAME}" \
+            --push .
+          digest="$(docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME}" \
+            --format '{{.Manifest.Digest}}')"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Generate the bill of materials
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          # By digest, so the bill of materials describes the exact image that
+          # was pushed and not whatever the tag points at by the time this runs.
+          image: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          format: spdx-json
+          output-file: sbom.json
+
+      - name: Sign the image
+        # Keyless: the signature is bound to this workflow's OIDC identity, so
+        # there is no signing key to store, leak or rotate.
+        run: cosign sign --yes "${IMAGE}@${{ steps.build.outputs.digest }}"
+
+      - name: Sign and attach the bill of materials
+        # Attested rather than merely uploaded: an unsigned SBOM can be
+        # replaced with one that omits the component a consumer is looking for.
+        run: |
+          cosign attest --yes \
+            --predicate sbom.json \
+            --type spdxjson \
+            "${IMAGE}@${{ steps.build.outputs.digest }}"
+
+      - name: Verify what was just published
+        # The release fails if its own signature does not verify, so a broken
+        # signing step cannot publish an image that deployment will reject.
+        run: |
+          ./scripts/verify-image.sh \
+            "${IMAGE}" "${{ steps.build.outputs.digest }}"

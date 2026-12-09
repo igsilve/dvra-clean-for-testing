@@ -1,17 +1,23 @@
 from datetime import datetime, timedelta
 
+from apis.auth.services.reset_password_service import GENERIC_RESET_RESPONSE
 from apis.auth.utils import verify_password
+from apis.auth.utils.text_code_utils import hash_reset_code
+
+VALID_RESET_CODE = "a-strong-single-use-reset-token"
 from db.models import User, UserRole
+
+from conftest import FORM_CONTENT_TYPE
 
 
 def test_get_token_returns_token_with_200(test_db, customer_client):
     data = {
         "grant_type": "password",
         "username": "customer",
-        "password": "password",
+        "password": "correct-horse-battery",
     }
 
-    response = customer_client.post("/token", data=data)
+    response = customer_client.post("/token", headers=FORM_CONTENT_TYPE, data=data)
 
     assert response.status_code == 200
     token_result = response.json()
@@ -25,10 +31,10 @@ def test_get_token_with_invalid_password_returns_token_with_401(
     data = {
         "grant_type": "password",
         "username": "customer",
-        "password": "invalid_password",
+        "password": "invalid-password-long",
     }
 
-    response = customer_client.post("/token", data=data)
+    response = customer_client.post("/token", headers=FORM_CONTENT_TYPE, data=data)
 
     assert response.status_code == 401
     assert response.json().get("detail") == "Incorrect username or password"
@@ -53,8 +59,8 @@ def test_get_profile_unauthorised_returns_401(test_db, anon_client):
 
 
 def test_update_current_user_details_returns_200(test_db, customer_client):
+    # No username: the subject of the update comes from the token.
     data = {
-        "username": "customer",
         "first_name": "John",
         "last_name": "Doe",
         "phone_number": "1234567890",
@@ -88,10 +94,12 @@ def test_patch_profile_returns_200(test_db, customer_client):
 def test_register_user_returns_201(test_db, anon_client):
     data = {
         "username": "new_user123",
-        "password": "new_password",
+        "password": "new-password-long",
         "first_name": "John",
         "last_name": "Doe",
-        "phone_number": "5425",
+        "phone_number": "5551234567",
+        "privacy_notice_version": "2026-01",
+        "consent_to_processing": True,
     }
 
     response = anon_client.post("/register", json=data)
@@ -113,7 +121,7 @@ def test_register_by_authenticated_user_returns_400(test_db, customer_client, mo
         "apis.auth.utils.get_current_user",
         return_value=User(
             username="customer",
-            password="password",
+            password="correct-horse-battery",
             first_name="Customer",
             last_name="",
             phone_number="1234",
@@ -123,10 +131,12 @@ def test_register_by_authenticated_user_returns_400(test_db, customer_client, mo
 
     data = {
         "username": "new_user",
-        "password": "new_password",
+        "password": "new-password-long",
         "first_name": "John",
         "last_name": "Doe",
         "phone_number": "1234567890",
+        "privacy_notice_version": "2026-01",
+        "consent_to_processing": True,
     }
 
     response = customer_client.post(
@@ -138,7 +148,7 @@ def test_register_by_authenticated_user_returns_400(test_db, customer_client, mo
 def test_reset_password_sets_reset_code_and_returns_200(test_db, anon_client):
     user = User(
         username="customer",
-        password="password",
+        password="correct-horse-battery",
         first_name="Customer",
         last_name="",
         phone_number="12345678",
@@ -156,23 +166,26 @@ def test_reset_password_sets_reset_code_and_returns_200(test_db, anon_client):
     assert user.reset_password_code is not None
     assert user.reset_password_code_expiry_date is not None
     assert response.status_code == 200
-    assert response.json().get("detail") == "PIN code sent to your phone number"
+    assert response.json().get("detail") == GENERIC_RESET_RESPONSE["detail"]
 
 
-def test_reset_password_with_invalid_data_returns_400(test_db, anon_client):
+def test_reset_password_with_unknown_username_returns_generic_response(
+    test_db, anon_client
+):
     data = {
         "username": "invalid_user",
     }
     response = anon_client.post("/reset-password", json=data)
 
-    assert response.status_code == 400
-    assert response.json().get("detail") == "Invalid username"
+    # The response must not reveal whether the account exists.
+    assert response.status_code == 200
+    assert response.json().get("detail") == GENERIC_RESET_RESPONSE["detail"]
 
 
-def test_reset_password_for_non_customer_returns_400(test_db, anon_client):
+def test_reset_password_for_non_customer_returns_generic_response(test_db, anon_client):
     user = User(
         username="employee",
-        password="password",
+        password="correct-horse-battery",
         first_name="Employee",
         last_name="",
         phone_number="12345678",
@@ -186,22 +199,23 @@ def test_reset_password_for_non_customer_returns_400(test_db, anon_client):
     }
     response = anon_client.post("/reset-password", json=data)
 
-    assert response.status_code == 400
-    assert (
-        response.json().get("detail")
-        == "Only customers can reset their password through this feature"
-    )
+    # Same body as an eligible account, but no reset code is issued.
+    assert response.status_code == 200
+    assert response.json().get("detail") == GENERIC_RESET_RESPONSE["detail"]
+
+    user = test_db.query(User).filter(User.username == "employee").first()
+    assert user.reset_password_code is None
 
 
 def test_set_new_password_returns_200(test_db, anon_client):
     user = User(
         username="customer",
-        password="password",
+        password="correct-horse-battery",
         first_name="Customer",
         last_name="",
         phone_number="12345678",
         role=UserRole.CUSTOMER,
-        reset_password_code="1234",
+        reset_password_code=hash_reset_code(VALID_RESET_CODE),
         reset_password_code_expiry_date=datetime.now() + timedelta(minutes=15),
     )
     test_db.add(user)
@@ -209,12 +223,12 @@ def test_set_new_password_returns_200(test_db, anon_client):
 
     data = {
         "username": "customer",
-        "reset_password_code": "1234",
-        "new_password": "new_password",
+        "reset_password_code": VALID_RESET_CODE,
+        "new_password": "new-password-long",
     }
     response = anon_client.post("/reset-password/new-password", json=data)
 
     user = test_db.query(User).filter(User.username == "customer").first()
-    assert verify_password("new_password", user.password)
+    assert verify_password("new-password-long", user.password)[0]
     assert response.status_code == 200
     assert response.json().get("detail") == "Password updated successfully!"

@@ -7,31 +7,41 @@ license = "MIT"
 readme = "README.md"
 
 [tool.poetry.dependencies]
-python = "^3.10"
-fastapi = "^0.103.0"
-uvicorn = {extras = ["standard"], version = "^0.23.2"}
-httpx = "^0.24.1"
-sqlalchemy = "^2.0.20"
-psycopg2 = "^2.9.7"
-python-jose = "^3.3.0"
-passlib = "^1.7.4"
-python-multipart = "^0.0.9"
-bcrypt = "^4.1.2"
-requests = "^2.31.0"
-alembic = "^1.13.1"
-pytest = "8.3.4"
-pytest-mock = "^3.14.0"
-requests-mock = "^1.11.0"
-colorama = "^0.4.6"
-pylint = "^3.2.5"
-pytest-json-report = "^1.5.0"
-pytest-asyncio = "^0.25.0"
-pillow = "^11.1.0"
-psutil = "^7.0.0"
-slowapi = "^0.1.9"
+# Exact versions, not ranges. A caret lets two builds of the same commit
+# resolve different code, so what was tested and what ships are only
+# incidentally the same artifact. Upgrades happen by editing this file, where
+# they are reviewable, rather than silently at install time.
+python = "3.12.*"
+fastapi = "0.166.0"
+uvicorn = { extras = ["standard"], version = "0.40.0" }
+httpx = "0.28.1"
+sqlalchemy = "2.1.10"
+psycopg2 = "2.9.13"
+pyjwt = "2.15.1"
+passlib = "1.9.6"
+python-multipart = "0.0.31"
+bcrypt = "4.3.0"
+requests = "2.34.2"
+alembic = "1.20.1"
+packaging = "26.4"
+psutil = "7.2.2"
+slowapi = "0.1.10"
+argon2-cffi = "25.1.0"
+cryptography = "51.0.1"
+pillow = "13.0.0"
 
 [tool.poetry.group.dev.dependencies]
-black = "^23.7.0"
+# Test and lint tooling belongs here, not in the main group: the image
+# installs only the main group, so anything listed there is shipped to
+# production and carries its advisories into the runtime.
+pip-audit = "2.9.0"
+pytest = "^9.0.3"
+pytest-mock = "^3.14.0"
+requests-mock = "^1.11.0"
+pylint = "^4.0.9"
+pytest-json-report = "^1.5.0"
+pytest-asyncio = "^1.3.0"
+black = "^26.10.1"
 pre-commit = "^3.3.3"
 isort = "5.12.0"
 autoflake = "^2.3.1"

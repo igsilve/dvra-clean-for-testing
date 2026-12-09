@@ -1,0 +1,66 @@
+name: Registry signature verification
+
+# Scheduled rather than release-triggered: release.yml already verifies the
+# artifact it just published, which says nothing about the ones published
+# before it. A signature can stop verifying after the fact - a certificate
+# revoked, an attestation removed, a tag repointed at an unsigned image - and
+# nothing would notice if verification only ever ran at publish time.
+on:
+  schedule:
+    - cron: "41 7 * * *"
+  workflow_dispatch:
+
+# Third-party actions are pinned to commit SHAs rather than tags. A tag is
+# mutable: whoever controls the action repository can repoint v4 at new code,
+# which then runs with this workflow's token and sees this checkout. The
+# trailing comment records the human-readable version the SHA corresponds to.
+
+# Read-only throughout: this job inspects the registry and must not be able to
+# change what it is inspecting.
+permissions:
+  contents: read
+  packages: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    # Bounded so a hung or deliberately slow step cannot hold a worker,
+    # and its token, for the platform maximum.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Verify every published version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # Fails if any published version does not verify, and fails just as
+        # loudly if the version list cannot be read at all - an empty list
+        # would otherwise pass by checking nothing.
+        run: |
+          set -euo pipefail
+
+          package="${GITHUB_REPOSITORY#*/}"
+          gh api --paginate \
+            "/users/${GITHUB_REPOSITORY_OWNER}/packages/container/${package}/versions" \
+            --jq '.[].name' > digests.txt
+
+          if [ ! -s digests.txt ]; then
+            echo "no published versions found; refusing to report success" >&2
+            exit 1
+          fi
+
+          failed=0
+          while read -r digest; do
+            if ! ./scripts/verify-image.sh "$IMAGE" "$digest"; then
+              printf 'signature verification failed for %s\n' "$digest" >&2
+              failed=1
+            fi
+          done < digests.txt
+          exit "$failed"

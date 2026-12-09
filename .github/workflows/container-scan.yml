@@ -1,0 +1,53 @@
+name: Container image scan
+
+# Runs on every build of the image, not on a schedule: a finding that only
+# surfaces next Monday ships to production first.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+# Third-party actions are pinned to commit SHAs rather than tags. A tag is
+# mutable: whoever controls the action repository can repoint v4 at new code,
+# which then runs with this workflow's token and sees this checkout. The
+# trailing comment records the human-readable version the SHA corresponds to.
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    # Bounded so a hung or deliberately slow step cannot hold a worker,
+    # and its token, for the platform maximum.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: docker build -t dvra-clean-for-testing:${{ github.sha }} .
+
+      - name: Scan image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: dvra-clean-for-testing:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          # Findings with no available fix cannot be actioned by this build,
+          # so they are reported but do not block.
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Confirm the container is not privileged
+        run: |
+          docker run -d --name scan-check \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            --entrypoint sleep \
+            dvra-clean-for-testing:${{ github.sha }} 30
+          test "$(docker inspect -f '{{.HostConfig.Privileged}}' scan-check)" = "false"
+          test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' scan-check)" = "true"
+          test "$(docker inspect -f '{{.Config.User}}' scan-check)" = "app"
+          docker rm -f scan-check

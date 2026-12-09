@@ -9,7 +9,8 @@ def test_get_referral_code_should_return_200(test_db, customer_client):
     assert response.status_code == 200
     data = response.json()
     assert data.get("code") is not None
-    assert len(data.get("code")) == 8
+    # 20 CSPRNG bytes, base64url-encoded without padding.
+    assert len(data.get("code")) >= 26
 
 
 def test_get_referral_code_should_return_same_code_on_second_call(
@@ -40,7 +41,7 @@ def test_apply_referral_code_should_return_200_for_valid_code(test_db, customer_
     referrer = User(
         id=100,
         username="referrer",
-        password=get_password_hash("password"),
+        password=get_password_hash("correct-horse-battery"),
         first_name="Referrer",
         last_name="",
         phone_number="9999",
@@ -81,7 +82,7 @@ def test_apply_referral_code_should_create_discount_coupon_for_valid_coupon(
     referrer = User(
         id=101,
         username="referrer2",
-        password=get_password_hash("password"),
+        password=get_password_hash("correct-horse-battery"),
         first_name="Referrer",
         last_name="",
         phone_number="8888",
@@ -113,7 +114,7 @@ def test_get_discount_coupons_should_return_200_with_coupons(test_db, customer_c
     response = customer_client.get("/discount-coupons")
 
     assert response.status_code == 200
-    assert isinstance(response.json(), list)
+    assert isinstance(response.json()["items"], list)
 
 
 def test_get_discount_coupons_should_return_user_coupons(test_db, customer_client):
@@ -122,7 +123,7 @@ def test_get_discount_coupons_should_return_user_coupons(test_db, customer_clien
     referrer = User(
         id=103,
         username="referrer4",
-        password=get_password_hash("password"),
+        password=get_password_hash("correct-horse-battery"),
         first_name="Referrer",
         last_name="",
         phone_number="6666",
@@ -140,7 +141,7 @@ def test_get_discount_coupons_should_return_user_coupons(test_db, customer_clien
     response = customer_client.get("/discount-coupons")
 
     assert response.status_code == 200
-    coupons = response.json()
+    coupons = response.json()["items"]
     assert len(coupons) == 1
     assert coupons[0].get("discount_percentage") == 20
     assert coupons[0].get("used") is False

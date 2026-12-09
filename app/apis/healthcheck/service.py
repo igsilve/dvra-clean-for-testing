@@ -1,9 +1,13 @@
-from fastapi import APIRouter, Response
+from fastapi import APIRouter
+from pydantic import BaseModel
 
 router = APIRouter()
 
 
-@router.get("/healthcheck")
-def healthcheck(response: Response):
-    response.headers["X-Powered-By"] = "Python 3.10, FastAPI ^0.103.0"
-    return {"ok": True}
+class HealthStatus(BaseModel):
+    ok: bool
+
+
+@router.get("/healthcheck", response_model=HealthStatus)
+def healthcheck():
+    return HealthStatus(ok=True)

@@ -3,7 +3,7 @@ import string
 
 from apis.auth.utils import create_user_if_not_exists
 from apis.menu.schemas import MenuItemCreate
-from apis.menu.utils import create_menu_item
+from apis.menu.utils import _create_menu_item_unchecked as create_menu_item
 from config import settings
 from db.models import MenuItem, Order, OrderItem, OrderStatus, User, UserRole
 from db.session import get_db
@@ -11,6 +11,13 @@ from sqlalchemy.orm import Session
 
 
 def generate_random_secret():
+    """A per-deployment seed credential that exists nowhere in the source.
+
+    Seed accounts used to ship with fixed passwords, which are published
+    credentials the moment the repository is readable, and the same ones on
+    every deployment. Generated instead, so nobody can sign in as a seeded
+    account without going through a password reset.
+    """
     characters = string.ascii_letters + string.digits + string.punctuation
     password = "".join(secrets.choice(characters) for i in range(32))
 
@@ -30,7 +37,7 @@ def load_users(db: Session):
     create_user_if_not_exists(
         db,
         username="Mike",
-        password="kaylee123",
+        password=generate_random_secret(),
         first_name="Mike",
         last_name="",
         phone_number="(505) 146-0190",
@@ -39,7 +46,7 @@ def load_users(db: Session):
     create_user_if_not_exists(
         db,
         username="Saul",
-        password="Th4tsMyP4ssw0rd!",
+        password=generate_random_secret(),
         first_name="Saul",
         last_name="",
         phone_number="(505) 842-5662",
@@ -48,7 +55,7 @@ def load_users(db: Session):
     create_user_if_not_exists(
         db,
         username="hhm",
-        password="12345678",
+        password=generate_random_secret(),
         first_name="Howard",
         last_name="Hamlin",
         phone_number="(505) 56434-7345",
@@ -57,7 +64,7 @@ def load_users(db: Session):
     create_user_if_not_exists(
         db,
         username="johndoe",
-        password="password123",
+        password=generate_random_secret(),
         first_name="John",
         last_name="Doe",
         phone_number="(505) 56434-7346",
@@ -66,7 +73,7 @@ def load_users(db: Session):
     create_user_if_not_exists(
         db,
         username="alicesmith",
-        password="password456",
+        password=generate_random_secret(),
         first_name="Alice",
         last_name="Smith",
         phone_number="(505) 53436-7347",
