@@ -187,17 +187,33 @@ class Settings:
             return Path(file_path).read_text(encoding="utf-8").strip()
         return os.environ.get("ADMIN_RESET_TOKEN", "")
 
+    # Modes that encrypt but do not establish who the server is. libpq's
+    # "require" means "require encryption", not "require a trustworthy peer":
+    # it accepts any certificate, including one an interceptor generated, so
+    # it defends against passive capture and not against a man in the middle.
+    SSLMODES_WITHOUT_ENCRYPTION = frozenset({"disable", "allow", "prefer"})
+    SSLMODES_WITHOUT_AUTHENTICATION = SSLMODES_WITHOUT_ENCRYPTION | {"require"}
+
+    # The authority the database server's certificate must chain to. Named
+    # explicitly rather than relying on a system store, so only the authority
+    # that issued this cluster's certificate can vouch for it.
+    POSTGRES_SSLROOTCERT: str = os.getenv("POSTGRES_SSLROOTCERT", "").strip()
+
     @property
     def POSTGRES_SSLMODE(self) -> str:
         """TLS mode for the database connection.
 
         Checked against a fixed set rather than passed through, so this cannot
-        become a way to append arbitrary driver options to the DSN. Production
-        requires TLS; elsewhere it is preferred but not demanded, because the
-        local Postgres container does not serve TLS by default.
+        become a way to append arbitrary driver options to the DSN.
+
+        Production demands verify-full, which both encrypts and checks the
+        server's certificate against POSTGRES_SSLROOTCERT and its hostname.
+        Elsewhere TLS is preferred but not demanded, because the Postgres
+        container in docker-compose.yml serves no TLS at all -- which is also
+        why a local stack has to run with ENV=development.
         """
         allowed = {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
-        default = "require" if ENVIRONMENT is ENV.PRODUCTION else "prefer"
+        default = "verify-full" if ENVIRONMENT is ENV.PRODUCTION else "prefer"
         # An empty value counts as unset, not as an invalid mode: compose
         # passes POSTGRES_SSLMODE through with an empty default, and that must
         # mean "use the default for this environment" rather than fail to boot.
@@ -206,10 +222,16 @@ class Settings:
             raise RuntimeError(
                 f"POSTGRES_SSLMODE must be one of {sorted(allowed)}, got {value!r}"
             )
-        if ENVIRONMENT is ENV.PRODUCTION and value in {"disable", "allow", "prefer"}:
+        if ENVIRONMENT is ENV.PRODUCTION and value in self.SSLMODES_WITHOUT_AUTHENTICATION:
             raise RuntimeError(
-                f"POSTGRES_SSLMODE={value!r} does not require TLS; refusing to "
-                "start in production"
+                f"POSTGRES_SSLMODE={value!r} does not authenticate the database "
+                "server; refusing to start in production. Use verify-full."
+            )
+        if value.startswith("verify-") and not self.POSTGRES_SSLROOTCERT:
+            raise RuntimeError(
+                f"POSTGRES_SSLMODE={value!r} needs POSTGRES_SSLROOTCERT to "
+                "verify against; without it libpq falls back to "
+                "~/.postgresql/root.crt, which does not exist in this image"
             )
         return value
 
@@ -246,6 +268,11 @@ class Settings:
         )
 
     def _dsn(self, username: str, password: str) -> str:
+        query = {"sslmode": self.POSTGRES_SSLMODE}
+        # Only meaningful for the verify-* modes, and those refuse to start
+        # without it, so this is never the thing that silently does nothing.
+        if self.POSTGRES_SSLROOTCERT:
+            query["sslrootcert"] = self.POSTGRES_SSLROOTCERT
         return URL.create(
             drivername="postgresql+psycopg2",
             username=username,
@@ -253,7 +280,7 @@ class Settings:
             host=self.POSTGRES_SERVER,
             port=int(self.POSTGRES_PORT),
             database=self.POSTGRES_DB,
-            query={"sslmode": self.POSTGRES_SSLMODE},
+            query=query,
         ).render_as_string(hide_password=False)
 
     @property
@@ -268,7 +295,21 @@ class Settings:
 
     @property
     def SERVER_URL(self) -> str:
-        return os.getenv("SERVER_URL", "http://localhost:8091/")
+        """The base URL this API advertises in its OpenAPI document.
+
+        Production refuses a cleartext one. This string is not decoration:
+        generated clients and the Swagger "Try it out" button send credentials
+        to whatever it names, so an http:// value here is an instruction to
+        every consumer to put their password on the wire in clear (T21).
+        """
+        # Empty counts as unset, the same way POSTGRES_SSLMODE does: compose
+        # passes this through with an empty default.
+        value = os.getenv("SERVER_URL", "").strip() or "http://localhost:8091/"
+        if ENVIRONMENT is ENV.PRODUCTION and not value.startswith("https://"):
+            raise RuntimeError(
+                f"SERVER_URL must use https in production, got {value!r}"
+            )
+        return value
 
     @property
     def SERVERS(self) -> list[dict]:

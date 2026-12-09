@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
-import requests
+import tls_policy
 from apis.auth.utils.roles_based_auth_checker import enforce_role
 from apis.menu import schemas
 from audit import audit
@@ -115,7 +115,11 @@ def _fetch_image_bytes(image_url: str) -> bytes:
         raise HTTPException(status_code=400, detail="Image host not allowed")
     _assert_public_host(parsed.hostname)
 
-    response = requests.get(
+    # TLS 1.2 floor, AEAD suites with ephemeral key exchange, no compression
+    # (T21). The session has no http:// transport at all, so the scheme check
+    # above is backed by the transport itself rather than being the only thing
+    # standing between an image URL and a cleartext fetch.
+    response = tls_policy.session().get(
         image_url,
         stream=True,
         timeout=(3.05, 10),

@@ -124,9 +124,21 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
-def _serve(cert, key, ca=None):
-    """Start a TLS server; passing `ca` makes a client certificate mandatory."""
+def _serve(cert, key, ca=None, versions=None, ciphers=None):
+    """Start a TLS server; passing `ca` makes a client certificate mandatory.
+
+    `versions` and `ciphers` restrict what the server will negotiate, which is
+    how the T21 tests below make a peer that offers only a protocol or suite
+    the policy must refuse.
+    """
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    if versions is not None:
+        context.minimum_version, context.maximum_version = versions
+    if ciphers is not None:
+        # SECLEVEL=0 so OpenSSL's own policy does not refuse the weak suite
+        # before our client gets the chance to. The point is to test this
+        # service's policy, not the platform's.
+        context.set_ciphers(f"{ciphers}:@SECLEVEL=0")
     context.load_cert_chain(cert, key)
     if ca is not None:
         context.verify_mode = ssl.CERT_REQUIRED
@@ -312,3 +324,101 @@ def test_image_fetch_verifies_tls_and_refuses_plaintext():
     assert "verify=True" in source
     assert "allow_redirects=False" in source
     assert "verify=False" not in source
+
+
+# ---------------------------------------------------------------------------
+# Transport policy: protocol versions and cipher suites (T21)
+# ---------------------------------------------------------------------------
+#
+# These drive real handshakes against a server pinned to one protocol or one
+# suite. Asserting on ssl context attributes proves only that the attribute
+# was set; the question T21 actually asks is whether a weak peer gets refused,
+# and the only way to know is to offer it one.
+
+
+@pytest.fixture
+def delivery_peer(pki, restore_settings):
+    """Call the delivery integration against a server with a given policy."""
+    servers = []
+
+    def call(**serve_kwargs):
+        httpd = _serve(
+            pki / "server.crt",
+            pki / "server.key",
+            ca=pki / "ca.pem",
+            **serve_kwargs,
+        )
+        servers.append(httpd)
+        utils = _configure(
+            httpd.server_address[1],
+            pki / "ca.pem",
+            pki / "client.crt",
+            pki / "client.key",
+        )
+        return utils.fetch_order_status_from_delivery_service(1)
+
+    yield call
+    for httpd in servers:
+        httpd.shutdown()
+
+
+def test_a_modern_peer_is_accepted(delivery_peer):
+    """Positive control for the refusals below (T21).
+
+    Without this, a bug that broke every outbound call would make the next
+    four tests pass while proving nothing about protocol or cipher policy.
+    """
+    result = delivery_peer(
+        versions=(ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2),
+        ciphers="ECDHE-RSA-AES256-GCM-SHA384",
+    )
+    assert result == {"order_id": 1, "status": "ON_THE_WAY"}
+
+
+def test_tls13_is_accepted(delivery_peer):
+    """The ceiling is 1.3, not 1.2, so the best available is still usable."""
+    assert delivery_peer(
+        versions=(ssl.TLSVersion.TLSv1_3, ssl.TLSVersion.TLSv1_3)
+    ) == {"order_id": 1, "status": "ON_THE_WAY"}
+
+
+@pytest.mark.parametrize("version", ["TLSv1", "TLSv1_1"])
+def test_a_legacy_protocol_peer_is_refused(delivery_peer, version):
+    """TLS 1.0 and 1.1 are below the floor and must not negotiate (T21)."""
+    pinned = getattr(ssl.TLSVersion, version)
+    with pytest.raises(HTTPException) as raised:
+        delivery_peer(versions=(pinned, pinned), ciphers="ALL")
+    # Surfaced as an authentication failure, which is what a peer that cannot
+    # offer an acceptable channel is.
+    assert raised.value.status_code == 502
+
+
+def test_a_non_aead_cipher_peer_is_refused(delivery_peer):
+    """A CBC suite with an HMAC-SHA1 tag must not be negotiated (T21).
+
+    This is the suite family behind Lucky13 and the BEAST padding oracles, and
+    SHA-1 as a MAC is what the project's cipher guidance rules out by name.
+    """
+    with pytest.raises(HTTPException) as raised:
+        delivery_peer(
+            versions=(ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2),
+            ciphers="ECDHE-RSA-AES128-SHA",
+        )
+    assert raised.value.status_code == 502
+
+
+def test_a_peer_without_forward_secrecy_is_refused(delivery_peer):
+    """Static RSA key exchange is refused even though the suite is AEAD (T21).
+
+    AES256-GCM-SHA384 encrypts perfectly well, but the session key is sealed
+    to the server's long-term key, so one day's stolen key decrypts every
+    conversation ever recorded. Ephemeral key exchange is what prevents that,
+    which is why the policy names ECDHE and DHE rather than just banning weak
+    ciphers.
+    """
+    with pytest.raises(HTTPException) as raised:
+        delivery_peer(
+            versions=(ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2),
+            ciphers="AES256-GCM-SHA384",
+        )
+    assert raised.value.status_code == 502

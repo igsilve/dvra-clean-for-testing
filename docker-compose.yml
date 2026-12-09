@@ -28,7 +28,12 @@ services:
       - POSTGRES_SERVER=db
       - POSTGRES_PORT=5432
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
+      # The bundled Postgres below serves no TLS, so a local stack has to run
+      # with ENV=development, where TLS is preferred rather than demanded.
+      # Production rejects anything short of verify-full and needs the CA
+      # that issued the database server's certificate (T21).
       - POSTGRES_SSLMODE=${POSTGRES_SSLMODE:-}
+      - POSTGRES_SSLROOTCERT=${POSTGRES_SSLROOTCERT:-}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set}
 
   web:
@@ -100,12 +105,20 @@ services:
       - POSTGRES_SERVER=db
       - POSTGRES_PORT=5432
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
+      # The bundled Postgres below serves no TLS, so a local stack has to run
+      # with ENV=development, where TLS is preferred rather than demanded.
+      # Production rejects anything short of verify-full and needs the CA
+      # that issued the database server's certificate (T21).
       - POSTGRES_SSLMODE=${POSTGRES_SSLMODE:-}
+      - POSTGRES_SSLROOTCERT=${POSTGRES_SSLROOTCERT:-}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set}
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost,127.0.0.1}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
       - WS_ALLOWED_ORIGINS=${WS_ALLOWED_ORIGINS:-}
       - ALLOWED_IMAGE_HOSTS=${ALLOWED_IMAGE_HOSTS:-}
+      # Advertised to every API consumer as where to send credentials, so
+      # production refuses a cleartext value (T21).
+      - SERVER_URL=${SERVER_URL:-}
   db:
     image: postgres:15.4-alpine
     volumes:

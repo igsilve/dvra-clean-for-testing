@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import os
+import ssl
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -234,6 +235,9 @@ def test_debug_router_absent_in_production():
         "ALLOWED_HOSTS": "api.restaurant.com",
         "JWT_SECRET_KEY": "p" * 48,
         "POSTGRES_PASSWORD": "q" * 24,
+        # Production refuses to advertise a cleartext base URL (T21), so the
+        # app will not construct at all without this.
+        "SERVER_URL": "https://api.restaurant.com/",
     }
     result = subprocess.run(
         [
@@ -1365,23 +1369,50 @@ def test_hostile_password_cannot_inject_connection_options():
     assert len(url.query) == 1, url.query
 
 
-def test_production_requires_tls_to_the_database():
-    """Production must not be startable with TLS off (T21, T2599)."""
-    result = _dsn_probe("settings.DATABASE_URL", ENV="production", ALLOWED_HOSTS="x")
+def test_production_authenticates_the_database_server():
+    """Encryption is not enough: the peer must be identified too (T21).
+
+    libpq's "require" encrypts and then accepts any certificate at all,
+    including one an interceptor minted, so it defeats passive capture and not
+    a man in the middle. Production therefore refuses every mode up to and
+    including require, and the DSN it does build names the authority the
+    server's certificate has to chain to.
+    """
+    result = _dsn_probe(
+        "settings.DATABASE_URL",
+        ENV="production",
+        ALLOWED_HOSTS="x",
+        POSTGRES_SSLROOTCERT="/run/secrets/postgres/ca.pem",
+    )
     assert result.returncode == 0, result.stderr
     from sqlalchemy.engine import make_url
 
-    assert make_url(result.stdout.strip()).query.get("sslmode") == "require"
+    query = make_url(result.stdout.strip()).query
+    assert query.get("sslmode") == "verify-full", query
+    assert query.get("sslrootcert") == "/run/secrets/postgres/ca.pem", query
 
-    for weak in ("disable", "allow", "prefer"):
+    for weak in ("disable", "allow", "prefer", "require"):
         refused = _dsn_probe(
             "settings.DATABASE_URL",
             ENV="production",
             ALLOWED_HOSTS="x",
+            POSTGRES_SSLROOTCERT="/run/secrets/postgres/ca.pem",
             POSTGRES_SSLMODE=weak,
         )
         assert refused.returncode != 0, weak
-        assert "does not require TLS" in refused.stderr, weak
+        assert "does not authenticate the database server" in refused.stderr, weak
+
+
+def test_verification_without_a_root_certificate_is_refused():
+    """verify-full with nowhere to verify against would be theatre (T21).
+
+    libpq silently falls back to ~/.postgresql/root.crt, which does not exist
+    in this image, so the connection would fail at runtime rather than at
+    boot -- or worse, succeed against whatever a future base image ships.
+    """
+    refused = _dsn_probe("settings.DATABASE_URL", POSTGRES_SSLMODE="verify-full")
+    assert refused.returncode != 0
+    assert "needs POSTGRES_SSLROOTCERT" in refused.stderr, refused.stderr
 
 
 def test_sslmode_is_checked_against_a_fixed_set():
@@ -2274,3 +2305,301 @@ def test_role_provisioning_runs_and_quotes_its_inputs_safely():
     for line in created:
         for attribute in ("SUPERUSER", "CREATEDB", "CREATEROLE", "BYPASSRLS"):
             assert attribute not in line.upper(), line
+
+
+# ---------------------------------------------------------------------------
+# Data in transit: one TLS policy, no cleartext, no compressed secrets (T21)
+# ---------------------------------------------------------------------------
+#
+# The handshake behaviour -- that a TLS 1.1 or non-AEAD peer is actually
+# refused -- is proved in test_outbound_authentication.py against a real
+# server. What is asserted here is the shape of the policy and the places
+# cleartext could reappear: the advertised base URL, compression, proxy
+# headers, and the libraries the application is allowed to reach for.
+
+
+def _policy_context():
+    import tls_policy
+
+    return tls_policy.create_context(ca_bundle="")
+
+
+def test_the_tls_floor_is_stated_not_inherited():
+    """Platform defaults change with the base image; the floor must not."""
+    import tls_policy
+
+    context = _policy_context()
+    assert context.minimum_version is ssl.TLSVersion.TLSv1_2
+    assert context.maximum_version is ssl.TLSVersion.TLSv1_3
+    assert tls_policy.MINIMUM_VERSION is ssl.TLSVersion.TLSv1_2
+
+
+def test_every_negotiable_suite_is_aead_with_ephemeral_key_exchange():
+    """Walk what the policy actually resolves to, not the string (T21).
+
+    A cipher spec is easy to write and easy to get wrong -- a stray term can
+    widen it without any obvious change -- so the assertion is made against
+    the suites OpenSSL ends up offering.
+    """
+    suites = _policy_context().get_ciphers()
+    assert suites, "the cipher policy resolved to nothing at all"
+
+    for suite in suites:
+        name = suite["name"]
+        if suite["protocol"] == "TLSv1.3":
+            # Not selectable through set_ciphers, and all three are AEAD with
+            # ephemeral key exchange by definition of the protocol.
+            continue
+        assert suite["kea"] in ("kx-ecdhe", "kx-dhe"), name
+        assert "GCM" in name or "CHACHA20" in name, name
+        for banned in ("NULL", "EXPORT", "DES", "RC4", "MD5", "ADH", "AECDH"):
+            assert banned not in name.upper(), name
+        # SHA-1 as a MAC. Matched as a suffix because SHA256 and SHA384 both
+        # contain "SHA".
+        assert not name.endswith("-SHA"), name
+
+
+def test_the_policy_disables_tls_compression():
+    """TLS-level compression is the CRIME side channel (T21).
+
+    The effective flag is checked, but on its own that assertion is worthless
+    here: OpenSSL 1.1 and later set OP_NO_COMPRESSION by default, so it holds
+    whether or not this project asks for it, and deleting the line changes
+    nothing on this machine. The source is therefore checked too, which is
+    what keeps the guarantee on a build whose default differs.
+    """
+    assert _policy_context().options & ssl.OP_NO_COMPRESSION
+
+    import tls_policy
+
+    with open(tls_policy.__file__) as handle:
+        source = handle.read()
+    tree = ast.parse(source)
+    disabled = any(
+        isinstance(node, ast.Attribute) and node.attr == "OP_NO_COMPRESSION"
+        for node in ast.walk(tree)
+    )
+    assert disabled, "tls_policy no longer disables compression explicitly"
+
+
+def test_the_policy_always_authenticates_the_peer():
+    """Encryption to an unauthenticated peer is encryption to the attacker."""
+    context = _policy_context()
+    assert context.verify_mode is ssl.CERT_REQUIRED
+    assert context.check_hostname is True
+
+
+def test_a_pinned_bundle_is_the_only_authority_loaded(tmp_path):
+    """Pinning must replace the system trust store, not sit beside it."""
+    import tls_policy
+
+    system = len(tls_policy.create_context(ca_bundle="").get_ca_certs())
+    bundle = tmp_path / "ca.pem"
+    bundle.write_text(_self_signed_pem())
+    pinned = tls_policy.create_context(ca_bundle=str(bundle)).get_ca_certs()
+    assert len(pinned) == 1, pinned
+    assert system > 1, "the system store should hold more than one authority"
+
+
+def _self_signed_pem() -> str:
+    """A throwaway CA certificate, generated rather than checked in."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "probe-ca")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+def test_the_policy_session_has_no_cleartext_transport():
+    """A scheme check that cannot be forgotten at a call site (T21).
+
+    requests picks a transport by URL prefix, so mounting nothing for http://
+    means an attempt to fetch one raises instead of succeeding. This also
+    catches a redirect to an http target, which a check on the original URL
+    would not.
+    """
+    import requests
+    import tls_policy
+
+    client = tls_policy.session()
+    assert "http://" not in client.adapters
+    with pytest.raises(requests.exceptions.InvalidSchema):
+        client.get("http://delivery.internal/orders/1", timeout=1)
+
+
+def test_outbound_calls_go_through_the_shared_policy():
+    """Both integrations, so neither can drift from the other (T21)."""
+    for module in ("apis/orders/utils.py", "apis/menu/utils.py"):
+        with open(os.path.join(APP_DIR, module)) as handle:
+            source = handle.read()
+        assert "tls_policy.session(" in source, module
+        # And not a bare requests.get, which would inherit platform defaults.
+        tree = ast.parse(source)
+        bare = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("get", "post", "put", "patch", "delete")
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "requests"
+        ]
+        assert bare == [], f"{module} calls requests directly"
+
+
+def test_production_refuses_to_advertise_a_cleartext_base_url():
+    """The OpenAPI servers list tells clients where to send credentials."""
+    probe = "from config import settings; print(settings.SERVER_URL)"
+    refused = _run_with_dotenv(
+        probe, ENV="production", SERVER_URL="http://api.restaurant.com/"
+    )
+    assert refused.returncode != 0
+    assert "SERVER_URL must use https" in refused.stderr
+
+    accepted = _run_with_dotenv(
+        probe, ENV="production", SERVER_URL="https://api.restaurant.com/"
+    )
+    assert accepted.returncode == 0, accepted.stderr
+    assert accepted.stdout.strip() == "https://api.restaurant.com/"
+
+
+def test_no_response_compression_middleware_is_installed():
+    """Compressing a secret-bearing response leaks it a byte at a time (T21).
+
+    BREACH recovers a token from the length of a compressed response when the
+    response mixes the secret with attacker-influenced text. Token, profile
+    and order responses all qualify, so compression is simply not mounted --
+    asserted here so adding GZipMiddleware for throughput has to be a
+    deliberate decision that fails this test first.
+    """
+    import main
+
+    names = {type(m.cls).__name__ for m in main.app.user_middleware}
+    names |= {getattr(m.cls, "__name__", "") for m in main.app.user_middleware}
+    for banned in ("GZipMiddleware", "BrotliMiddleware", "CompressionMiddleware"):
+        assert banned not in names, names
+
+
+def test_a_token_response_is_not_served_compressed(anon_client, victim):
+    """The live check behind the middleware assertion above (T21)."""
+    response = anon_client.post(
+        "/token",
+        data={"username": victim.username, "password": "a-long-enough-password"},
+        headers={"Accept-Encoding": "gzip, br, deflate"},
+    )
+    assert response.status_code == 200, response.text
+    assert "access_token" in response.json()
+    assert "content-encoding" not in {k.lower() for k in response.headers}
+
+
+def test_forwarded_protocol_headers_are_not_trusted():
+    """Otherwise a client can claim its own cleartext request was https (T21).
+
+    HTTPSRedirectMiddleware decides from request.url.scheme, which is where a
+    trusted X-Forwarded-Proto lands. uvicorn is therefore started with
+    --no-proxy-headers, and no proxy-header middleware is installed, so the
+    scheme is the one the socket actually used.
+    """
+    import main
+
+    with open(os.path.join(REPO_ROOT, "docker-compose.yml")) as handle:
+        # Comments stripped: the file explains what to change when a real
+        # proxy is introduced, and that prose mentions both flags.
+        compose = "\n".join(
+            line for line in handle if not line.lstrip().startswith("#")
+        )
+    assert "--no-proxy-headers" in compose
+    assert "--proxy-headers" not in compose.replace("--no-proxy-headers", "")
+    assert "--forwarded-allow-ips" not in compose
+
+    names = {getattr(m.cls, "__name__", "") for m in main.app.user_middleware}
+    assert "ProxyHeadersMiddleware" not in names, names
+
+
+def test_production_enforces_tls_on_every_route():
+    """Not just the login page: a non-TLS route leaks the session cookie.
+
+    Asserted on init_app's source because the middleware stack is built at
+    import time from the environment, and this suite runs outside production.
+    """
+    with open(os.path.join(APP_DIR, "init_app.py")) as handle:
+        source = handle.read()
+    tree = ast.parse(source)
+    added = [
+        node.args[0].id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "add_middleware"
+        and node.args
+        and isinstance(node.args[0], ast.Name)
+    ]
+    assert "HTTPSRedirectMiddleware" in added
+    # Applied to the whole application, never mounted on a subset of routes.
+    assert "Strict-Transport-Security" in source
+    assert "includeSubDomains" in source
+
+
+def test_hsts_is_sent_in_production_only():
+    """HSTS on a development host would pin localhost to https (T21)."""
+    probe = (
+        "from fastapi.testclient import TestClient\n"
+        "import main\n"
+        "r = TestClient(main.app).get('/healthcheck')\n"
+        "print(r.headers.get('strict-transport-security'))"
+    )
+    # Secrets come from the environment, not the .env the helper writes:
+    # production refuses to read those, which is its own control (T214).
+    secrets = {
+        "JWT_SECRET_KEY": "a-real-environment-supplied-key-long-01",
+        "POSTGRES_PASSWORD": "real-pg-password-16",
+    }
+    production = _run_with_dotenv(
+        probe,
+        ENV="production",
+        SERVER_URL="https://api.restaurant.com/",
+        ALLOWED_HOSTS="testserver",
+        **secrets,
+    )
+    assert production.returncode == 0, production.stderr
+    # Last line only: the probe also emits an audit record for the request.
+    header = production.stdout.strip().splitlines()[-1]
+    assert "max-age=63072000" in header, production.stdout
+    assert "includeSubDomains" in header, production.stdout
+
+    development = _run_with_dotenv(
+        probe, ENV="development", ALLOWED_HOSTS="testserver", **secrets
+    )
+    assert development.returncode == 0, development.stderr
+    assert development.stdout.strip().splitlines()[-1] == "None", development.stdout
+
+
+def test_no_cleartext_transfer_or_remote_shell_clients_are_used():
+    """FTP and Telnet have no encryption at all (T21).
+
+    The project guidance calls for SFTP/FTPS over FTP and SSH over Telnet. The
+    application performs no file transfer and opens no remote shell, so the
+    control here is that it stays that way: these imports are the ones that
+    would introduce a cleartext channel, and smtplib is included because
+    SMTP without starttls sends a password in the clear.
+    """
+    for module in ("ftplib", "telnetlib", "smtplib", "poplib", "imaplib"):
+        found = _grep_app_code(rf"^\s*(import|from)\s+{module}\b")
+        assert found == "", found

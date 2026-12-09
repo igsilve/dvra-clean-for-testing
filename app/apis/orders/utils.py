@@ -2,6 +2,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
+import tls_policy
 from audit import audit
 from config import ENV, ENVIRONMENT, settings
 from fastapi import HTTPException
@@ -82,14 +83,21 @@ def fetch_order_status_from_delivery_service(order_id: int) -> dict:
     url = _delivery_endpoint(order_id)
     ca_bundle, client_cert = _client_credentials()
 
+    # The session pins the protocol floor and the cipher suites (T21), which
+    # verification alone does not: verification establishes who the peer is,
+    # not how weak a channel we would accept to it.
+    client = tls_policy.session(ca_bundle=ca_bundle, client_cert=client_cert)
+
     try:
-        response = requests.get(
+        response = client.get(
             url,
-            # The peer is authenticated against a pinned CA, not the system
-            # trust store, so a certificate from any other issuer is refused.
+            # Passed again per-request, not left to the session's context
+            # alone. requests copies `verify` and `cert` onto the urllib3
+            # connection, and urllib3 then loads them into whatever context it
+            # was handed -- so omitting them here would let requests default
+            # `verify=True` add the certifi bundle alongside the pinned CA and
+            # quietly widen who may vouch for this peer.
             verify=ca_bundle,
-            # And this service presents its own certificate so the peer can
-            # authenticate it in turn.
             cert=client_cert,
             timeout=DELIVERY_TIMEOUT,
             # A redirect would move the request to a host this configuration
